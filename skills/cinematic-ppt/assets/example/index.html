@@ -1,0 +1,3346 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>大模型迭代本质就是潮汕牛肉火锅</title>
+<style>
+  html,body{margin:0;height:100%;background:#000;overflow:hidden}
+  body.idle{cursor:none}
+  #stage{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);display:block;background:#000}
+  #boot{position:absolute;left:0;right:0;top:45%;text-align:center;color:#777;font:16px sans-serif}
+</style>
+<script>
+  // 尽早接住错误，播放器起来后会把它们画到 HUD 上
+  window.__errors = [];
+  addEventListener('error', e => window.__errors.push(String(e.message || e.error)));
+  addEventListener('unhandledrejection', e => window.__errors.push('Promise: ' + String(e.reason && (e.reason.stack || e.reason))));
+  // three.js 的着色器编译错误只打在控制台：也收进来，画面上会显示，测试也看得到
+  const _ce = console.error.bind(console);
+  console.error = (...a) => { const m = a.map(String).join(' '); if (/THREE|Shader|WebGL/i.test(m)) window.__errors.push(m.slice(0, 300)); _ce(...a); };
+</script>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<canvas id="stage"></canvas>
+<div id="boot">加载中…（需要联网加载 three.js）</div>
+<script type="module">
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+
+/* =========================================================================
+   基础工具
+   ========================================================================= */
+const LW = 1920, LH = 1080;                       // 逻辑画布尺寸，所有 2D 绘制按它来写
+const clamp = (x, a = 0, b = 1) => x < a ? a : x > b ? b : x;
+const lerp = (a, b, t) => a + (b - a) * t;
+const seg = (t, a, b) => clamp((t - a) / (b - a)); // t 在 [a,b] 里走到哪
+const E = {
+  inOut: t => t < .5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2,
+  out: t => 1 - Math.pow(1 - t, 3),
+  in: t => t * t * t,
+  in2: t => t * t,
+  outBack: t => { const c1 = 1.70158, c3 = c1 + 1; return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2); },
+};
+const hash1 = i => { const x = Math.sin(i * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
+const mix2 = (p, q, t) => ({ x: lerp(p.x, q.x, t), y: lerp(p.y, q.y, t) });
+
+const CN = '"PingFang SC","Microsoft YaHei","Hiragino Sans GB","Noto Sans CJK SC","Source Han Sans SC",sans-serif';
+const ARIAL = 'Arial,' + CN;
+const SERIF = '"Songti SC","STSong","SimSun","Noto Serif CJK SC",serif';
+
+const MC = document.createElement('canvas').getContext('2d');
+const mw = (font, text) => { MC.font = font; return MC.measureText(text).width; };
+
+function reportError(e) {
+  const msg = String(e && (e.stack || e.message) || e);
+  if (!window.__errors.includes(msg)) window.__errors.push(msg);
+  console.error(e);
+}
+
+/* 一块 2D 画布 + 对应的 three 贴图。字都画在这里，然后贴进 three.js */
+/* 局部画布：只占画面的一块（逻辑坐标），像素和屏幕一一对齐，改字时只上传这一小块 */
+class Panel {
+  constructor(x, y, w, h) {
+    this.L = { x, y, w, h };
+    this.c = document.createElement('canvas'); this.c.width = this.c.height = 1;
+    this.ctx = this.c.getContext('2d');
+    this.tex = new THREE.CanvasTexture(this.c);
+    this.tex.colorSpace = THREE.NoColorSpace; this.tex.minFilter = THREE.LinearFilter; this.tex.magFilter = THREE.LinearFilter; this.tex.generateMipmaps = false;
+    this.mesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({
+      uniforms: { map: { value: this.tex }, uAlpha: { value: 1 } }, vertexShader: PANEL_VS,
+      fragmentShader: `uniform sampler2D map; uniform float uAlpha; varying vec2 vUv; void main(){ vec4 t = texture2D(map, vUv); gl_FragColor = vec4(t.rgb, t.a * uAlpha); }`,
+      transparent: true, depthTest: false, depthWrite: false,
+    }));
+    this.mesh.frustumCulled = false; this.key = null; this.W = this.H = 1;
+  }
+  resize(W, H) { this.W = W; this.H = H; this.kx = W / LW; this.ky = H / LH; this.place(); this.key = null; }
+  place() {
+    const { x, y, w, h } = this.L;
+    const px0 = Math.floor(x * this.kx), py0 = Math.floor(y * this.ky);
+    const cw = Math.max(1, Math.ceil((x + w) * this.kx) - px0), ch = Math.max(1, Math.ceil((y + h) * this.ky) - py0);
+    this.px0 = px0; this.py0 = py0;
+    if (this.c.width !== cw || this.c.height !== ch) { this.c.width = cw; this.c.height = ch; this.tex.dispose(); this.key = null; }
+    this.mesh.scale.set(cw / this.W, ch / this.H, 1);
+    this.mesh.position.set((px0 + cw / 2) / this.W * 2 - 1, 1 - (py0 + ch / 2) / this.H * 2, 0);
+    this.mesh.updateMatrixWorld(true);
+  }
+  moveTo(x, y) { if (x === this.L.x && y === this.L.y) return; this.L.x = x; this.L.y = y; this.place(); this.key = null; }
+  draw(key, fn) {
+    if (key === this.key) return false;
+    this.key = key;
+    const ctx = this.ctx;
+    ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, this.c.width, this.c.height);
+    ctx.setTransform(this.kx, 0, 0, this.ky, -this.px0, -this.py0);
+    fn(ctx); this.tex.needsUpdate = true;
+    return true;
+  }
+}
+
+class Surface {
+  constructor() {
+    this.c = document.createElement('canvas');
+    this.ctx = this.c.getContext('2d');
+    this.tex = new THREE.CanvasTexture(this.c);
+    this.tex.colorSpace = THREE.NoColorSpace;     // 不做色彩空间换算，像素原样进出
+    this.tex.minFilter = THREE.LinearFilter;
+    this.tex.magFilter = THREE.LinearFilter;
+    this.tex.generateMipmaps = false;
+    this.key = null;
+  }
+  resize(W, H) {
+    this.c.width = W; this.c.height = H;
+    this.kx = W / LW; this.ky = H / LH;
+    this.tex.dispose(); this.tex.needsUpdate = true; this.key = null;
+  }
+  // 只有内容变了才重画、重新上传
+  draw(key, fn) {
+    if (key === this.key) return;
+    this.key = key;
+    const ctx = this.ctx;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, this.c.width, this.c.height);
+    ctx.setTransform(this.kx, 0, 0, this.ky, 0, 0);
+    fn(ctx, this.kx);
+    this.tex.needsUpdate = true;
+  }
+  setMips(on) {
+    if (this.tex.generateMipmaps === on) return;
+    this.tex.generateMipmaps = on;
+    this.tex.minFilter = on ? THREE.LinearMipmapLinearFilter : THREE.LinearFilter;
+    this.tex.dispose(); this.tex.needsUpdate = true;
+  }
+}
+
+// 两倍像素（Retina、4K 投影）时锯齿本来就只有半个像素大，多重采样（MSAA）几乎看不出差别，却很贵，所以只在一倍像素时开
+const DPR = Math.min(devicePixelRatio || 1, 2);
+const MSAA = DPR >= 1.5 ? 0 : 4;
+const PASS_VS = `varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
+const PANEL_VS = `varying vec2 vUv; void main(){ vUv = uv; vec4 p = modelMatrix * vec4(position, 1.0); gl_Position = vec4(p.xy, 0.0, 1.0); }`;
+const PASS_FS = `uniform sampler2D map; varying vec2 vUv; void main(){ gl_FragColor = texture2D(map, vUv); }`;
+function fullQuad(tex, transparent = true) {
+  const m = new THREE.ShaderMaterial({
+    uniforms: { map: { value: tex } }, vertexShader: PASS_VS, fragmentShader: PASS_FS,
+    transparent, depthTest: false, depthWrite: false,
+  });
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), m);
+  mesh.frustumCulled = false;
+  return mesh;
+}
+const ORTHO = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+
+const NOISE_GLSL = `
+float hash(vec2 p){ p = fract(p*vec2(123.34,456.21)); p += dot(p, p+45.32); return fract(p.x*p.y); }
+float vnoise(vec2 p){ vec2 i=floor(p), f=fract(p); vec2 u=f*f*(3.0-2.0*f);
+  return mix(mix(hash(i),hash(i+vec2(1,0)),u.x), mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),u.x), u.y); }
+float fbm(vec2 p){ float v=0.0, a=0.5; for(int i=0;i<5;i++){ v+=a*vnoise(p); p=p*2.03+vec2(1.7,9.2); a*=0.5; } return v; }
+`;
+
+/* =========================================================================
+   演示内容：场、拍、屏幕上的字、备注（照 分镜.md）
+   ========================================================================= */
+const DECK = [
+  { name: '最后一张无聊幻灯片', beats: [
+    { notes: '用最平的语气念标题：“今天跟大家汇报一下最近大模型的进展”，念完第一条要点就停。停两秒，让观众进入“又是一场汇报”的状态，再按键。' },
+    { notes: '标题删到一半时说“算了，换个说法”。新标题打完再开口：“大模型迭代，本质就是潮汕牛肉火锅。”停住，等笑声。' },
+    { notes: '在设计快速翻页时说：“设计也是一样，新版本刚换上，还没看清，下一版就来了。”' },
+    { notes: '不说话，让画面走完。肉片落出画面时开口：“吃过潮汕牛肉火锅的朋友应该都懂……”' },
+  ]},
+  { name: '老了老了', trans: 'cut', bg: '#1b100c', beats: [
+    { main: '新模型刚端上桌，上一个就老了老了', notes: '“牛肉下锅涮个几秒就得赶紧捞，手稍微慢一点，旁边的人就开始喊了——老了老了！”（第一片开始变灰时正好喊出来）“最近追大模型，我就是这种感觉：这边新模型刚端上桌，那边上一个就老了老了。”' },
+    { main: '11 月，十天，九个新模型', sub: '国内外几家大厂轮着发', notes: '“光是 11 月这十天，国内外几家大厂就轮着发了九个新模型。”等九片全部落下、渐变排好再说完。然后：“谷歌那边就更热闹了。”按键。' },
+  ]},
+  { name: '照着元素周期表发模型', trans: 'ladle', bg: '#10161b', beats: [
+    { main: '11 月 10 日，Gemini 4 Carbon', sub: '官方：我们最强的模型', notes: '“11 月 10 号，谷歌发了 Gemini 4 Carbon，官方号称是他们最强的模型。”说到“最强”时贴纸正好落下。' },
+    { main: '才过了 8 天，Gemini 4 Neon', notes: '“结果 Carbon 还没热乎呢，”（等日期开始滚）“才过了八天，”（等 Neon 升起）“谷歌自己又发了个 Gemini 4 Neon。”' },
+    { main: '氩、碳、氢、氖：照着元素周期表发模型', sub: '不到两个月，Gemini 4 发了四个', notes: '“再算上之前的 Argon 和 Hydrogen，不到两个月，光 Gemini 4 就发了一串。这几个名字翻成中文：氩、碳、氢、氖。”停一下。“好家伙，这是照着元素周期表在发模型啊。B 站上已经有人专门出视频，教大家这几个到底该怎么选了。”' },
+  ]},
+  { name: '炖牛腩和涮吊龙', trans: 'splash', bg: '#1c130b', beats: [
+    { main: 'GPT-4：2023.3 发布，2026.10.23 退役', sub: '三年半，炖成了老汤', notes: '“以前的大模型像炖牛腩，一炖就是好几年。GPT-4 是 2023 年 3 月发布的，一直到今年 10 月 23 号，OpenAI 才让它在接口里退役。”等印章盖下，“前后三年半，这锅牛腩都炖成老汤了。”' },
+    { main: '现在的模型：一年出头', sub: 'Sonnet 4.5：2025.9 → 2026.11.30　Opus 4.5：2025.11 → 2027.1', notes: '“现在的模型就是涮吊龙了。Claude Sonnet 4.5 去年 9 月底才发布，这个月 30 号就要退役。”小旗插下时说：“去年 11 月发布的 Opus 4.5，这个月 23 号也挂上了弃用通知，明年 1 月退役。”停住，“算下来，一个模型也就用了一年出头。”' },
+    { main: 'Qwen4-Max 预览版：当了五天新模型', sub: '11.11 上线 · 11.16 正式版发布 · 原定 11.25 退役', notes: '“阿里的 Qwen4-Max 预览版就更夸张了。11 号上线，官方页面直接写着，25 号预览期一结束就退役——”（停，等弧断）“结果 16 号正式版就发了。前后就当了五天的新模型，这是来打个招呼就走啊。”接着：“我们这边刚摸清一个模型的脾气……还没用顺手呢，下一个就出来了。”' },
+  ]},
+  { name: '学不动就别学', trans: 'handoff', bg: '#16120f', beats: [
+    { main: '一秒，等于以前十秒', sub: '抖音博主：AI 一天，人间一年', notes: '“模型发得这么快，我们学都学不过来。抖音上有个博主就说：AI 一天，人间一年。他说回头再看自己半年前发的视频，感觉就像在看上个世纪的东西。”等转盘走第二格，“看来 AI 时代，一秒真的等于以前十秒了。”' },
+    { main: '学得慢的，干脆就不用学了', sub: '学会了它也老了，不如等下一个', notes: '“但是大家也不用焦虑哈，”（等筷子夹起老肉）“学得慢的，”（停）“干脆就不用学了。”等笑声。“其实你好不容易学会了这一个，它多半也老了，还不如等下一个出来，直接上手最新的。”' },
+  ]},
+  { name: '活到八百岁', trans: 'handoff', bg: '#1a130c', beats: [
+    { main: '我们活到 80 岁', notes: '“不过话又说回来哈，一秒顶十秒，时间是真的更紧张了。但是反过来一想——”（按键前停住）' },
+    { main: '一秒顶十秒，就等于活了 800 岁', notes: '“一秒顶以前十秒，那我们活到八十岁，”（等年轮开始裂）“不就等于活了八百岁？”' },
+    { main: '传说里的彭祖，也就活了八百多岁', notes: '“传说里以长寿出名的彭祖，也就活了八百多岁。”等两圈外圈亮起，“这么一算，我们这代人个个都是彭祖啊。”' },
+    { main: 'AI 万岁万岁万万岁', notes: '“AI 万岁——”（第一圈）“万岁——”（第二圈）“万万岁！”三声跟着波纹喊，最后一声最响。' },
+  ]},
+  { name: '谢谢大家', trans: 'collapse', bg: '#f3f3f3', light: true, beats: [
+    { main: '谢谢大家', sub: '（结尾模板，下一拍 4 秒后自动触发）', autoNext: 4, notes: '用跟开场一样平的语气：“以上就是今天的分享，谢谢大家。”说完就站着，不要按键，下一拍会自己触发。' },
+    { main: '本演示文稿已有新版本', sub: '此版本将于 2027 年 1 月退役', notes: '弹窗出来时可以回头看一眼屏幕，说“老了老了”，也可以不说，等观众反应过来。然后鞠躬。' },
+  ]},
+];
+
+/* 桌号牌页码：[场, 拍, 拍内秒数, 牌面]（场、拍从 1 数） */
+const TAGS = [
+  [1, 4, 5.0, '1 H'], [2, 1, 0.3, '2 He'], [3, 1, 0.15, '3 Li'], [3, 1, 0.7, '6 C'], [3, 2, 2.3, '10 Ne'],
+  [3, 3, 0.5, '18 Ar'], [4, 1, 0.3, '19 K'], [4, 3, 1.75, '20 Ca 预览版'], [4, 3, 1.75 + 5 / 60, '20 Ca'],
+  [5, 1, 0.4, '200'], [5, 2, 4.5, '201 最新'], [6, 2, 0.4, '800'], [6, 3, 1.3, '800+'],
+  [6, 4, 1.4, '万'], [6, 4, 2.4, '万万'],
+];
+function tagAt(s, b, t) {
+  if (s === 7) return null;
+  let cur = null;
+  for (const [ts, tb, tt, label] of TAGS) {
+    if (ts < s || (ts === s && (tb < b || (tb === b && tt <= t)))) cur = label;
+  }
+  return cur;
+}
+
+/* =========================================================================
+   办公软件的小零件：选中框、光标、输入法
+   ========================================================================= */
+const SEL_LINE = '#3b7ddd';
+function drawSelBox(ctx, x, y, w, h, { rot = true, alpha = 1 } = {}) {
+  if (alpha <= 0) return;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.strokeStyle = SEL_LINE; ctx.lineWidth = 1.5;
+  ctx.strokeRect(x, y, w, h);
+  const pts = [[x, y], [x + w / 2, y], [x + w, y], [x + w, y + h / 2], [x + w, y + h], [x + w / 2, y + h], [x, y + h], [x, y + h / 2]];
+  for (const [px, py] of pts) handle(ctx, px, py);
+  if (rot) rotHandle(ctx, x + w / 2, y - 30);
+  ctx.restore();
+}
+function handle(ctx, x, y) {
+  ctx.beginPath(); ctx.arc(x, y, 6.5, 0, Math.PI * 2);
+  ctx.fillStyle = '#fff'; ctx.fill();
+  ctx.lineWidth = 1.5; ctx.strokeStyle = '#6b8fc7'; ctx.stroke();
+}
+function rotHandle(ctx, x, y) {
+  ctx.save();
+  ctx.strokeStyle = '#4d4d4d'; ctx.lineWidth = 2.2; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.arc(x, y, 9, -Math.PI * 0.25, Math.PI * 1.45); ctx.stroke();
+  const a = -Math.PI * 0.25, ex = x + Math.cos(a) * 9, ey = y + Math.sin(a) * 9;
+  ctx.fillStyle = '#4d4d4d';
+  ctx.beginPath(); ctx.moveTo(ex + 5, ey - 1); ctx.lineTo(ex - 3.5, ey - 5); ctx.lineTo(ex - 1, ey + 4.5); ctx.closePath(); ctx.fill();
+  ctx.restore();
+}
+
+// Windows 风格光标。(x,y) 是热点
+function drawCursor(ctx, type, x, y, alpha = 1) {
+  if (alpha <= 0) return;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.translate(x, y);
+  ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+  if (type === 'arrow') {
+    const s = 1.55;
+    const P = [[0, 0], [0, 16.5], [3.9, 12.9], [6.6, 19.2], [9.1, 18.2], [6.5, 12.1], [11.6, 12.1]];
+    ctx.shadowColor = 'rgba(0,0,0,0.28)'; ctx.shadowBlur = 4; ctx.shadowOffsetX = 1; ctx.shadowOffsetY = 2;
+    ctx.beginPath(); P.forEach(([px, py], i) => i ? ctx.lineTo(px * s, py * s) : ctx.moveTo(px * s, py * s)); ctx.closePath();
+    ctx.fillStyle = '#fff'; ctx.fill();
+    ctx.shadowColor = 'transparent';
+    ctx.lineWidth = 1.6; ctx.strokeStyle = '#000'; ctx.stroke();
+  } else if (type === 'ibeam') {
+    const path = () => {
+      ctx.beginPath();
+      ctx.moveTo(-5, -15); ctx.lineTo(-1.5, -15); ctx.lineTo(0, -13.5); ctx.lineTo(1.5, -15); ctx.lineTo(5, -15);
+      ctx.moveTo(0, -13.5); ctx.lineTo(0, 13.5);
+      ctx.moveTo(-5, 15); ctx.lineTo(-1.5, 15); ctx.lineTo(0, 13.5); ctx.lineTo(1.5, 15); ctx.lineTo(5, 15);
+    };
+    path(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 4.5; ctx.stroke();
+    path(); ctx.strokeStyle = '#000'; ctx.lineWidth = 1.8; ctx.stroke();
+  } else if (type === 'move' || type === 'nwse') {
+    const arms = type === 'move' ? [0, Math.PI / 2, Math.PI, Math.PI * 1.5] : [Math.PI * 0.25, Math.PI * 1.25];
+    const L = type === 'move' ? 15 : 16;
+    const draw = (col, lw, head) => {
+      ctx.strokeStyle = col; ctx.fillStyle = col; ctx.lineWidth = lw;
+      ctx.beginPath();
+      if (type === 'move') { ctx.moveTo(-L + 4, 0); ctx.lineTo(L - 4, 0); ctx.moveTo(0, -L + 4); ctx.lineTo(0, L - 4); }
+      else { const c = Math.cos(arms[0]) * (L - 4), d = Math.sin(arms[0]) * (L - 4); ctx.moveTo(-c, -d); ctx.lineTo(c, d); }
+      ctx.stroke();
+      for (const a of arms) {
+        const tx = Math.cos(a) * L, ty = Math.sin(a) * L;
+        const bx = Math.cos(a) * (L - 7.5), by = Math.sin(a) * (L - 7.5);
+        const nx = -Math.sin(a) * head, ny = Math.cos(a) * head;
+        ctx.beginPath(); ctx.moveTo(tx, ty); ctx.lineTo(bx + nx, by + ny); ctx.lineTo(bx - nx, by - ny); ctx.closePath(); ctx.fill();
+        if (lw > 3) ctx.stroke();
+      }
+    };
+    draw('#fff', 5, 6.5);
+    draw('#000', 2, 4.5);
+  }
+  ctx.restore();
+}
+
+/* =========================================================================
+   第 1 场：最后一张无聊幻灯片
+   ========================================================================= */
+const TITLE0 = '2026 年大模型进展季度回顾';
+const TITLE_BOX = { x: 132, y: 58, w: 1656, h: 209 };
+const TITLE_X = 146, TITLE_Y = 162;
+const TITLE_FONT = `88px ${ARIAL}`;
+const BODY_BOX = { x: 132, y: 288, w: 816, h: 685 };
+const BULLETS = ['模型能力持续提升', '发布节奏明显加快', '建议大家持续关注、积极学习'];
+const BUL_FONT = `56px ${ARIAL}`;
+const bulletY = i => 356 + i * 84;
+const CHART_BOX = { x: 972, y: 288, w: 816, h: 685 };
+const CH = { data: [3, 2, 4, 4, 5, 5, 6, 7, 8, 8, 12], max: 14, x0: 1046, x1: 1762, y0: 384, y1: 868 };
+const chartPts = () => CH.data.map((v, i) => ({
+  x: CH.x0 + (i + 0.5) * (CH.x1 - CH.x0) / CH.data.length,
+  y: CH.y1 - v / CH.max * (CH.y1 - CH.y0),
+}));
+const GRAB = 5;
+const DRAG_TO = { x: 1530, y: 250 };   // 线被拽到哪（也是第 4 拍光标的起点）
+
+const CHUNKS = [
+  { py: ['da', 'mo', 'xing'], out: '大模型', cands: ['大模型', '大魔性', '打磨性', '达摩'] },
+  { py: ['die', 'dai'], out: '迭代', cands: ['迭代', '爹带', '跌打', '叠代'] },
+  { py: ['ben', 'zhi'], out: '本质', cands: ['本质', '本支', '奔至', '笨直'] },
+  { py: ['jiu', 'shi'], out: '就是', cands: ['就是', '旧事', '九十', '酒市'] },
+  { py: ['chao'], out: '潮', cands: ['超', '潮', '炒', '抄', '吵'], pick: 1, gap: 0.42 },
+  { py: ['shan'], out: '汕', cands: ['山', '汕', '闪', '删', '衫'], pick: 1 },
+  { py: ['niu', 'rou'], out: '牛肉', cands: ['牛肉', '扭肉', '牛柔'] },
+  { py: ['huo', 'guo'], out: '火锅', cands: ['火锅', '活过', '祸国', '货过'] },
+];
+function compDisplay(typed, syl) {
+  // 已经打完的音节之间加 '，像微软拼音的组字串
+  let out = '', i = 0;
+  for (let k = 0; k < syl.length && i < typed.length; k++) {
+    const part = typed.slice(i, i + syl[k].length);
+    out += (k ? "'" : '') + part; i += part.length;
+  }
+  return out;
+}
+function buildTyping() {
+  const kfs = [{ t: 0, title: TITLE0, comp: null }];
+  let t = 0.85;
+  const chars = [...TITLE0];
+  while (chars.length) { chars.pop(); kfs.push({ t, title: chars.join(''), comp: null }); t += 0.045; }
+  t += 0.5;
+  let cur = '', n = 0;
+  for (const ch of CHUNKS) {
+    const full = ch.py.join('');
+    for (let k = 1; k <= full.length; k++) {
+      t += 0.035 + hash1(n++) * 0.045;
+      kfs.push({ t, title: cur, comp: compDisplay(full.slice(0, k), ch.py), cands: ch.cands, sel: 0 });
+    }
+    t += 0.14;
+    if (ch.pick) { kfs.push({ t, title: cur, comp: compDisplay(full, ch.py), cands: ch.cands, sel: ch.pick }); t += 0.24; }
+    cur += ch.out;
+    kfs.push({ t, title: cur, comp: null });
+    t += ch.gap || 0.06;
+  }
+  return { kfs, end: t + 0.6 };
+}
+
+const SLICE_VS = `
+uniform float uLift, uSoft, uTime, uCook, uWave, uBend, uCurl, uPhase;
+varying vec2 vUv; varying vec3 vLocal; varying vec3 vNormal; varying float vWy;
+vec3 disp(vec3 p){
+  vec3 o = p;
+  vec2 c = vec2(8.0, -4.5); vec2 dir = normalize(c);
+  float s = dot(p.xy, dir) / dot(c, dir);
+  float f = max(0.0, (s - 0.15) / 0.85);
+  p.z += uLift * f * f * 3.2;
+  p.xy += dir * uLift * f * f * 0.5;
+  p.z += uSoft * 0.28 * sin(p.x * 0.62 + uTime * 1.1) * sin(p.y * 0.85 - uTime * 0.8 + 1.3);
+  // 卷边：生的时候边缘也微微翘，涮老了卷得更厉害
+  float e = min(8.0 - abs(o.x), 4.5 - abs(o.y));
+  float edge = pow(1.0 - smoothstep(0.0, 4.5, e), 1.6);
+  p.z += (uCook * uCook * 1.1 + uCurl) * edge;
+  // 随汤翻滚：几道波从肉片上走过，再加一个整片拱起又落下的弯
+  p.z += uWave * (0.55 * sin(o.x * 0.42 + uTime * 1.9 + uPhase) + 0.35 * sin(o.y * 0.8 - uTime * 1.4 + uPhase * 1.7)
+                + 0.2 * sin((o.x + o.y) * 0.6 + uTime * 2.6 + uPhase * 0.5));
+  p.z += uBend * (0.45 - (o.x / 8.0) * (o.x / 8.0)) * 2.4;
+  p.xy *= 1.0 - 0.12 * uCook;
+  return p;
+}
+void main(){
+  vUv = uv; vLocal = position;
+  vec3 p = disp(position);
+  vec3 px = disp(position + vec3(0.04, 0.0, 0.0));
+  vec3 py = disp(position + vec3(0.0, 0.04, 0.0));
+  vNormal = normalize(normalMatrix * normalize(cross(px - p, py - p)));
+  vWy = (modelMatrix * vec4(p, 1.0)).y;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+}`;
+const SLICE_FS = `
+uniform sampler2D map; uniform float uMarble, uEdge, uShade, uCook, uSeed, uDim; uniform vec3 uL;
+varying vec2 vUv; varying vec3 vLocal; varying vec3 vNormal; varying float vWy;
+${NOISE_GLSL}
+float gFat;
+vec3 meatColor(vec2 q, float topDist){
+  // 肌肉纹理沿 x 方向拉长；雪花是细的分叉白线加小白点，不要大白块
+  vec2 g = vec2(q.x * 0.22, q.y * 0.5);
+  vec2 warp = vec2(fbm(g * 1.4 + 5.0), fbm(g * 1.4 + 9.0));
+  float n = fbm(g * 2.5 + warp * 1.2);
+  vec3 base = mix(vec3(0.46, 0.04, 0.06), vec3(0.74, 0.11, 0.13), smoothstep(0.28, 0.72, n));
+  base *= 0.92 + 0.16 * fbm(vec2(q.x * 0.6, q.y * 9.0));          // 细细的肌纤维
+  vec2 w = g * 3.0 + warp * 1.8;
+  float r = 1.0 - abs(fbm(w) * 2.0 - 1.0);
+  float vein = smoothstep(0.915, 0.975, r);
+  float fine = smoothstep(0.90, 0.96, 1.0 - abs(fbm(w * 1.7 + 3.0) * 2.0 - 1.0)) * 0.45;
+  float fleck = smoothstep(0.78, 0.84, fbm(q * 2.2 + warp * 2.0 + 11.0)) * 0.85;
+  float cap = 1.0 - smoothstep(0.3, 0.7, topDist + (fbm(q * 1.2 + 2.0) - 0.5) * 0.7);
+  float fat = clamp(max(vein + fine + fleck, cap), 0.0, 1.0);
+  gFat = fat;
+  vec3 fatCol = mix(vec3(0.97, 0.92, 0.89), vec3(0.93, 0.82, 0.79), fbm(q * 3.0));
+  return mix(base, fatCol, fat);
+}
+// 熟度：0 生（鲜红）→ 0.35 刚好（粉）→ 1 老了（灰褐）
+vec3 cookColor(vec3 raw, float fat, float c){
+  vec3 pink = mix(vec3(0.80, 0.50, 0.46), vec3(0.95, 0.88, 0.83), fat);
+  vec3 grey = mix(vec3(0.45, 0.35, 0.30), vec3(0.76, 0.70, 0.62), fat);
+  vec3 col = mix(raw, pink, smoothstep(0.0, 0.35, c));
+  return mix(col, grey, smoothstep(0.35, 1.0, c));
+}
+void main(){
+  // 还是一张平平的白纸（第 1 场前三拍）：结果就是贴图本身，跳过后面所有肉的计算
+  if (uMarble <= 0.0 && uEdge <= 0.0 && uShade <= 0.0 && gl_FrontFacing) { gl_FragColor = vec4(texture2D(map, vUv).rgb * uDim, 1.0); return; }
+  vec2 q = vLocal.xy;
+  vec2 qs = q + uSeed * vec2(31.7, 17.3);          // 每片肉的纹理不一样
+  // 手切的不规则边
+  float rad = uEdge * 1.4;
+  vec2 b = vec2(8.0, 4.5) - rad;
+  vec2 dq = abs(q) - b;
+  float sd = length(max(dq, 0.0)) + min(max(dq.x, dq.y), 0.0) - rad;
+  float cut = uEdge * (0.12 + fbm(qs * 0.9 + 3.1) * 0.9 + fbm(qs * 3.0) * 0.22);
+  if (sd > -cut) discard;
+  float inner = -sd - cut;
+  vec3 slide = texture2D(map, vUv).rgb;
+  // 肉色从被拽的右下角往外推进：推进线是清楚的，前面带一道湿润的粉边，不留发虚的白斑
+  float m = 1.0, v = 0.0, x = 1.0;
+  if (uMarble < 1.0) {
+    float sweep = length((q - vec2(8.0, -4.5)) / vec2(16.0, 9.0)) / 1.414;
+    v = sweep * 0.85 + (fbm(q * 0.9 + 7.7) - 0.5) * 0.22 + 0.15;
+    x = uMarble * 1.2;
+    m = smoothstep(v - 0.025, v + 0.025, x);
+  }
+  // 这里还是白纸（肉色没推到）而且是正面：不用算肉的纹理，结果一样
+  vec3 meat = (m > 0.0 || !gl_FrontFacing) ? cookColor(meatColor(qs, (4.5 - q.y) - cut), gFat, uCook) : slide;
+  vec3 col = mix(slide, meat, m);
+  float wet = smoothstep(v - 0.07, v - 0.02, x) * (1.0 - m) * step(0.001, uMarble);
+  col = mix(col, vec3(0.92, 0.70, 0.68), wet * 0.5);
+  if (!gl_FrontFacing) { col = meat; m = 1.0; }
+  col *= mix(1.0, 0.72 + 0.28 * smoothstep(0.0, 0.3, inner), m * uEdge);
+  vec3 N = normalize(gl_FrontFacing ? vNormal : -vNormal);
+  vec3 L = normalize(uL);
+  float diff = max(dot(N, L), 0.0);
+  float spec = pow(max(dot(N, normalize(L + vec3(0.0, 0.0, 1.0))), 0.0), 36.0);
+  col = col * mix(1.0, 0.58 + 0.5 * diff, uShade) + spec * 0.07 * uShade * m;
+  // 泡在清汤里的部分：透过汤看，染上金黄，越深越暗
+  float uw = smoothstep(0.02, -0.12, vWy);
+  float depth = clamp(-vWy / 0.9, 0.0, 1.0);
+  col = mix(col, col * vec3(0.98, 0.78, 0.56) * (1.0 - 0.4 * depth) + vec3(0.08, 0.05, 0.01), uw);
+  gl_FragColor = vec4(col * uDim, 1.0);
+}`;
+const STEAM_FS = `
+uniform float uSeed, uTime, uAlpha; varying vec2 vUv;
+${NOISE_GLSL}
+void main(){
+  float d = length((vUv - 0.5) * vec2(1.5, 1.0)) * 2.0;
+  if (d >= 1.0 || uAlpha <= 0.0) discard;              // 圆形以外、看不见的蒸汽：不算
+  float blob = smoothstep(1.0, 0.0, d);
+  vec2 p = vUv * vec2(2.0, 3.0) + vec2(uSeed * 7.0, -uTime * 0.35);
+  float n = fbm(p + vec2(fbm(p * 1.5 + uTime * 0.1) * 1.2, 0.0));
+  float a = blob * smoothstep(0.36, 0.8, n) * uAlpha;
+  gl_FragColor = vec4(vec3(1.0, 0.96, 0.92) * a, 1.0);
+}`;
+
+/* ---- 火锅世界：桌子、铜锅、清汤、蒸汽（自己写的着色器，颜色不做空间换算，和幻灯片一致） ---- */
+const WORLD_VS = `varying vec3 vW; varying vec3 vN;
+void main(){ vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; vN = normalize(mat3(modelMatrix) * normal);
+  gl_Position = projectionMatrix * viewMatrix * w; }`;
+const POT_FS = `
+uniform vec3 uKey, uCam; uniform float uLight, uClock, uAge;
+varying vec3 vW; varying vec3 vN;
+${NOISE_GLSL}
+void main(){
+  vec3 N = normalize(gl_FrontFacing ? vN : -vN);
+  vec3 V = normalize(uCam - vW); vec3 L = normalize(uKey);
+  vec3 base = vec3(0.74, 0.41, 0.24);
+  float diff = max(dot(N, L), 0.0);
+  vec3 R = reflect(-V, N);
+  float env = smoothstep(-0.1, 1.0, R.y);
+  vec3 envCol = mix(vec3(0.04, 0.025, 0.02), vec3(1.0, 0.80, 0.58), env * env * env);
+  float spec = pow(max(dot(R, L), 0.0), 70.0);
+  float dry = smoothstep(-0.05, 0.05, vW.y);
+  vec3 col = base * (0.10 + 0.55 * diff) + (base * envCol * 0.9 + vec3(1.0, 0.86, 0.7) * spec * 1.5) * dry;
+  // 汤面以下：透过清汤看到的锅底，带着晃动的光纹
+  vec2 q = vW.xz;
+  // 光纹只在零星几块地方有：先算这块地方有没有，没有就不算光纹本身（结果一样）
+  float caust = 0.0;
+  float cmask = dry < 1.0 && uAge < 1.0 ? smoothstep(0.5, 0.72, fbm(q * 0.3 + vec2(uClock * 0.04, 3.0))) * smoothstep(0.3, 0.9, N.y) : 0.0;
+  if (cmask > 0.0) caust = cmask * (pow(1.0 - abs(fbm(q * 1.6 + vec2(uClock * 0.3, -uClock * 0.22)) * 2.0 - 1.0), 10.0)
+              + pow(1.0 - abs(fbm(q * 2.6 - uClock * 0.25 + 4.0) * 2.0 - 1.0), 12.0) * 0.6);
+  float glowc = exp(-dot(q, q) / 30.0);
+  vec3 under = vec3(0.88, 0.62, 0.28) * (0.38 + 0.3 * diff + 0.35 * glowc) + vec3(1.0, 0.9, 0.6) * caust * 0.09;
+  under = mix(under, vec3(0.16, 0.07, 0.02), uAge);       // 老汤：看不见锅底
+  col = mix(under, col, dry);
+  float pool = 0.35 + 0.65 * exp(-dot(vW.xz, vW.xz) / 140.0);
+  gl_FragColor = vec4(col * pool * uLight, 1.0);
+}`;
+const TABLE_FS = `
+uniform float uLight; varying vec3 vW; varying vec3 vN;
+${NOISE_GLSL}
+void main(){
+  vec2 p = vW.xz;
+  float g = fbm(vec2(p.x * 0.12, p.y * 1.6));
+  float grain = 0.5 + 0.5 * sin((p.y + g * 4.0) * 9.0);
+  vec3 col = mix(vec3(0.13, 0.065, 0.035), vec3(0.27, 0.145, 0.075), g) * (0.82 + 0.18 * grain);
+  float seam = smoothstep(0.0, 0.06, abs(fract(p.y / 3.4 + 0.5) - 0.5) * 3.4);
+  col *= 0.55 + 0.45 * seam;
+  float r = length(p);
+  float pool = 0.10 + 1.15 * exp(-r * r / 75.0);
+  float ao = mix(0.3, 1.0, smoothstep(6.5, 9.0, r));
+  gl_FragColor = vec4(col * pool * ao * uLight, 1.0);
+}`;
+const SOUP_FS = `
+uniform float uTime, uClock, uLight, uBoil, uAge; uniform vec4 uRip[8]; uniform vec3 uCam, uKey;
+varying vec3 vW; varying vec3 vN;
+${NOISE_GLSL}
+// 每个函数返回 vec3(高度, 对 x 的导数, 对 z 的导数)：高度和坡度一次算出来，不用再在旁边多算两遍
+vec3 ripG(vec2 p){
+  vec3 acc = vec3(0.0);
+  for (int i = 0; i < 8; i++) {
+    vec4 r = uRip[i];
+    if (r.w <= 0.0) continue;
+    float dt = uTime - r.z;
+    if (dt < 0.0) continue;
+    vec2 dv = p - r.xy; float d = length(dv) + 1e-5;
+    float w = d - dt * 2.4;
+    float Ew = exp(-w * w * 4.0), Sw = sin(w * 9.0);
+    float k = r.w * exp(-dt * 0.75), den = 1.0 / (1.0 + d * 0.4);
+    float dh = k * ((-8.0 * w * Ew * Sw + Ew * 9.0 * cos(w * 9.0)) * den - Ew * Sw * 0.4 * den * den);
+    acc += vec3(k * Ew * Sw * den, dh * dv / d);
+  }
+  return acc;
+}
+vec3 boilG(vec2 p){
+  vec2 g = p * 2.4; vec2 i = floor(g), f = fract(g);
+  float on = step(0.6, hash(i + 5.0));
+  float ph = fract(uClock * (0.6 + hash(i + 3.3) * 0.9) + hash(i + 9.0));
+  vec2 c = vec2(hash(i), hash(i + 7.1)) * 0.5 + 0.25;
+  float rad = 0.06 + 0.17 * ph;
+  vec2 fc = f - c; float d = length(fc);
+  float v = on * exp(-pow(d / rad, 2.0) * 2.5) * 0.03 * smoothstep(0.0, 0.2, ph) * (1.0 - smoothstep(0.8, 1.0, ph));
+  return vec3(v, v * (-5.0 / (rad * rad)) * fc * 2.4);
+}
+vec3 HG(vec2 p){
+  float r = length(p) + 1e-5; vec2 dir = p / r;
+  // 滚汤：锅边气泡多，中间一股股往上翻
+  float x = clamp((r - 1.0) / 3.0, 0.0, 1.0), sm = x * x * (3.0 - 2.0 * x), dsm = (r > 1.0 && r < 4.0) ? 2.0 * x * (1.0 - x) : 0.0;
+  float ph = r * 2.2 - uClock * 2.6;
+  vec3 roll = vec3(sin(ph) * 0.012 * sm, (0.012 * (2.2 * cos(ph) * sm + sin(ph) * dsm)) * dir);
+  float y = clamp((r - 3.0) / 2.8, 0.0, 1.0);
+  float m = uBoil * (0.25 + 0.75 * y * y * (3.0 - 2.0 * y));
+  float dm = (r > 3.0 && r < 5.8) ? uBoil * 0.75 * 6.0 * y * (1.0 - y) / 2.8 : 0.0;
+  vec3 bo = boilG(p);
+  return ripG(p) + vec3(bo.x * m, bo.yz * m + bo.x * dm * dir) + roll;
+}
+// 屏幕导数换算成汤面上的坡度（用于很缓、很小的那层起伏，省掉两次 fbm）
+vec2 worldGrad(vec2 p, float f){
+  vec2 dpx = dFdx(p), dpy = dFdy(p);
+  mat2 M = mat2(dpx.x, dpy.x, dpx.y, dpy.y);
+  float det = determinant(M);
+  return abs(det) < 1e-12 ? vec2(0.0) : inverse(M) * vec2(dFdx(f), dFdy(f));
+}
+void main(){
+  vec2 p = vW.xz;
+  float f = (fbm(p * 0.45 + uClock * 0.15) - 0.5) * 0.012;
+  vec3 hg = HG(p);
+  vec2 g = worldGrad(p, f) + hg.yz;
+  vec3 N = normalize(vec3(-g.x, 1.0, -g.y));
+  vec3 V = normalize(uCam - vW); vec3 L = normalize(uKey);
+  float fres = 0.02 + 0.98 * pow(1.0 - max(dot(N, V), 0.0), 5.0);
+  float nh = max(dot(N, normalize(L + V)), 0.0);
+  float spec = pow(nh, 1800.0) * 4.0 + pow(nh, 150.0) * 0.06;
+  vec3 R = reflect(-V, N);
+  vec3 env = mix(vec3(0.05, 0.035, 0.025), vec3(0.95, 0.75, 0.5), smoothstep(0.5, 1.0, R.y) * 0.35);
+  float slope = clamp(1.0 + 3.0 * dot(N.xz, normalize(vec2(0.35, 0.94))), 0.6, 1.5);
+  float r = length(p);
+  float pool = 0.5 + 0.5 * exp(-r * r / 60.0);
+  vec3 col = vec3(1.0, 0.78, 0.38) * 0.12 * pool * slope + env * fres + vec3(1.0, 0.9, 0.75) * spec;
+  col = mix(col, vec3(0.30, 0.13, 0.04) * pool * slope + env * fres * 0.8 + vec3(1.0, 0.85, 0.65) * spec * 0.6, uAge);
+  float a = mix(0.14, 0.95, uAge) + 0.6 * fres + 0.15 * smoothstep(4.8, 6.0, r);
+  gl_FragColor = vec4(col * uLight, a);
+}`;
+const HAZE_FS = `
+uniform float uClock, uAlpha, uSeed; varying vec3 vW; varying vec3 vN;
+${NOISE_GLSL}
+void main(){
+  float edge = 1.0 - smoothstep(4.0, 6.2, length(vW.xz));
+  if (edge <= 0.0 || uAlpha <= 0.0) discard;
+  vec2 p = vW.xz * 0.35 + vec2(uClock * 0.08, uClock * 0.05) + uSeed * 13.0;
+  float n = fbm(p + fbm(p * 1.3 - uClock * 0.06) * 1.5);
+  float a = smoothstep(0.45, 0.85, n) * (1.0 - smoothstep(4.0, 6.2, length(vW.xz))) * uAlpha;
+  gl_FragColor = vec4(vec3(1.0, 0.96, 0.9) * a, 1.0);
+}`;
+const ADD_FS = `uniform sampler2D map; varying vec2 vUv; void main(){ gl_FragColor = vec4(texture2D(map, vUv).rgb, 1.0); }`;
+const BLUR_FS = `
+uniform sampler2D tex, tHalf; uniform vec2 uRes, uBand; uniform float uAmt, uMax, uFlat;
+varying vec2 vUv;
+void main(){
+  float r = mix(smoothstep(uBand.x, uBand.y, vUv.y), 1.0, uFlat) * uMax * uAmt * (uRes.y / 1080.0);
+  vec3 sharp = texture2D(tex, vUv).rgb;
+  if (r < 0.35) { gl_FragColor = vec4(sharp, 1.0); return; }
+  vec3 acc = vec3(0.0);
+  for (int i = 0; i < 16; i++) {
+    float fi = float(i);
+    float an = fi * 2.39996;
+    vec2 o = vec2(cos(an), sin(an)) * sqrt((fi + 0.5) / 16.0) * r / uRes;
+    acc += texture2D(tHalf, vUv + o).rgb;
+  }
+  gl_FragColor = vec4(mix(sharp, acc / 16.0, smoothstep(0.35, 1.6, r)), 1.0);
+}`;
+
+/* 景深：先画到自己的纹理，再按屏幕高度（远处在上面）或整体做模糊 */
+class BlurPass {
+  constructor() {
+    this.mat = new THREE.ShaderMaterial({
+      uniforms: { tex: { value: null }, tHalf: { value: null }, uRes: { value: new THREE.Vector2(1, 1) }, uAmt: { value: 0 }, uMax: { value: 6 },
+        uBand: { value: new THREE.Vector2(0.45, 1) }, uFlat: { value: 0 } },
+      vertexShader: PASS_VS, fragmentShader: BLUR_FS, depthTest: false, depthWrite: false,
+    });
+    this.scene = new THREE.Scene();
+    const q = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.mat); q.frustumCulled = false; this.scene.add(q);
+  }
+  resize(W, H) {
+    if (this.rt) { this.rt.dispose(); this.half.dispose(); }
+    this.rt = new THREE.WebGLRenderTarget(W, H, { samples: MSAA, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: false });
+    this.half = new THREE.WebGLRenderTarget(Math.ceil(W / 2), Math.ceil(H / 2), { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: false, depthBuffer: false });
+    this.mat.uniforms.uRes.value.set(W, H);
+    if (!this.down) {
+      this.down = new THREE.Scene();
+      this.downMat = new THREE.ShaderMaterial({ uniforms: { map: { value: null } }, vertexShader: PASS_VS, fragmentShader: ADD_FS.replace('vec4(texture2D(map, vUv).rgb, 1.0)', 'vec4(texture2D(map, vUv).rgb, 1.0)'), depthTest: false, depthWrite: false });
+      const q = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.downMat); q.frustumCulled = false; this.down.add(q);
+    }
+  }
+  run(r, target, drawFn, { amt, max = 6, band = [0.45, 1], flat = 0 }) {
+    r.setRenderTarget(this.rt); r.setClearColor(0x000000, 1); r.clear();
+    drawFn();
+    // 缩到一半：半分辨率的每个像素正好落在四个原像素中间，双线性采样就是四个点的平均
+    this.downMat.uniforms.map.value = this.rt.texture;
+    r.setRenderTarget(this.half); r.render(this.down, ORTHO);
+    const u = this.mat.uniforms;
+    u.tex.value = this.rt.texture; u.tHalf.value = this.half.texture; u.uAmt.value = amt; u.uMax.value = max; u.uBand.value.set(band[0], band[1]); u.uFlat.value = flat;
+    r.setRenderTarget(target); r.clear(); r.render(this.scene, ORTHO);
+  }
+}
+
+const BASIC_VS = `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
+
+class Scene1 {
+  constructor(def) {
+    this.def = def;
+    this.typing = buildTyping();
+    this.t0w = mw(TITLE_FONT, TITLE0);
+    this.beats = def.beats.map((b, i) => ({ ...b, dur: [1.8, this.typing.end, 4.9, S1B4_DUR][i] }));
+    this.slide = new Surface();
+    this.over = new Surface();
+    this.cam = new THREE.PerspectiveCamera(30, 16 / 9, 0.1, 200);
+    this.ovScene = new THREE.Scene();
+    this.ovScene.add(fullQuad(this.over.tex));
+    this.curP = new Panel(0, 0, 64, 64);           // 光标单独一小块：光标动的时候只上传这一小块
+    this.ovScene.add(this.curP.mesh);
+    this._v = new THREE.Vector3();
+  }
+  // 第 1 页就是火锅世界里的第 0 片肉
+  attach(world) {
+    this.world = world;
+    this.slice = world.slices[0];
+    this.sliceMat = this.slice.material;
+  }
+  resize(W, H) { this.slide.resize(W, H); this.over.resize(W, H); this.curP.resize(W, H); }
+
+  /* ---- 每一拍的状态：只由 (拍号, 拍内时间) 决定，所以随便跳拍都对 ---- */
+  state(b, t) {
+    const st = {
+      theme: 'white', title: TITLE0, titleSel: 0, caretOn: false, caretT: 0, comp: null, cands: null, sel: 0,
+      bullets: [1, 1, 1], hl: -1, hlP: 0, bodySel: 0, chartA: 1, line: { mode: 'static' }, chartSel: 0,
+      cursor: { x: 760, y: 820, type: 'arrow', a: 1 },
+      d3: null,
+    };
+    if (b === 0) {
+      const k = seg(t, 0.3, 1.3);
+      st.cursor.x += Math.sin(k * Math.PI * 3) * 14 * (1 - k);
+      st.cursor.y += Math.sin(k * Math.PI * 2) * 6 * (1 - k);
+      return st;
+    }
+    // 第 2 拍
+    {
+      const tt = b === 1 ? t : 1e6;
+      const end = { x: TITLE_X + this.t0w + 6, y: 176 };
+      const p = E.inOut(seg(tt, 0, 0.55));
+      st.cursor = { ...mix2({ x: 760, y: 820 }, end, p), type: p > 0.55 ? 'ibeam' : 'arrow', a: tt < 0.85 ? 1 : 0 };
+      st.titleSel = tt >= 0.6 ? 1 : 0;
+      let kf = this.typing.kfs[0];
+      for (const k of this.typing.kfs) { if (k.t <= tt) kf = k; else break; }
+      st.title = kf.title; st.comp = kf.comp; st.cands = kf.cands; st.sel = kf.sel || 0;
+      st.caretOn = tt >= 0.6;
+      st.caretT = tt - Math.max(0.6, kf.t);
+      if (b === 1) return st;
+    }
+    // 第 3 拍
+    {
+      const tt = b === 2 ? t : 1e6;
+      st.titleSel = tt < 0.45 ? 1 : 0;
+      st.caretOn = tt < 0.45; st.caretT = tt + 1;
+      const tw = BULLETS.map(s => mw(BUL_FONT, s));
+      const B = i => ({ x: 182 + tw[i] * 0.55, y: bulletY(i) - 18 });
+      const P0 = { x: TITLE_X + this.t0w + 6, y: 176 };
+      const pts = chartPts();
+      const G = pts[GRAB], D = DRAG_TO;
+      let c, type = 'arrow';
+      if (tt < 0.42) c = mix2(P0, B(2), E.inOut(seg(tt, 0, 0.42)));
+      else if (tt < 1.0) { c = B(2); const j = seg(tt, 0.55, 0.95); c = { x: c.x + Math.sin(j * 9) * 3 * j, y: c.y }; }
+      else if (tt < 1.35) c = mix2(B(2), B(1), E.inOut(seg(tt, 1.0, 1.2)));
+      else if (tt < 1.8) c = mix2(B(1), B(0), E.inOut(seg(tt, 1.35, 1.55)));
+      else if (tt < 2.15) c = mix2(B(0), G, E.inOut(seg(tt, 1.8, 2.12)));
+      else c = mix2(G, D, E.inOut(seg(tt, 2.15, 3.05)));
+      if (tt >= 0.3 && tt < 1.8) type = 'ibeam';
+      if (tt >= 2.0 && tt < 3.1) type = 'move';
+      st.cursor = { ...c, type, a: 1 };
+      if (tt >= 0.45 && tt < 1.0) { st.hl = 2; st.hlP = seg(tt, 0.45, 0.52); }
+      else if (tt >= 1.2 && tt < 1.35) { st.hl = 1; st.hlP = seg(tt, 1.2, 1.26); }
+      else if (tt >= 1.55 && tt < 1.7) { st.hl = 0; st.hlP = seg(tt, 1.55, 1.61); }
+      st.bullets = [tt < 1.7 ? 1 : 0, tt < 1.35 ? 1 : 0, tt < 1.0 ? 1 : 0];
+      st.bodySel = tt >= 0.45 && tt < 1.85 ? 1 : 0;
+      st.chartSel = tt >= 2.15 && tt < 3.55 ? 1 : 0;
+      if (tt >= 2.15 && tt < 3.05) st.line = { mode: 'drag', d: E.inOut(seg(tt, 2.15, 3.05)), D };
+      else if (tt >= 3.05) st.line = { mode: 'release', r: seg(tt, 3.05, 3.75), D };
+      st.chartA = 1 - seg(tt, 3.25, 3.55);
+      st.theme = tt >= 3.8 && tt < 4.05 ? 'blue' : tt >= 4.05 && tt < 4.3 ? 'purple' : tt >= 4.3 && tt < 4.55 ? 'red' : 'white';
+      if (b === 2) return st;
+    }
+    // 第 4 拍：变成 3D
+    st.cursor = { ...DRAG_TO, type: 'arrow', a: 1 };
+    const fallStart = 2.8;
+    st.d3 = {
+      t,
+      zoom: lerp(1, 0.84, E.inOut(seg(t, 0, 0.7))) - 0.1 * E.inOut(seg(t, 1.15, fallStart)),
+      sel: seg(t, 0.45, 0.7) * (1 - seg(t, 1.9, 2.3)),
+      lift: E.inOut(seg(t, 1.15, fallStart)) * (1 - E.inOut(seg(t, fallStart, 4.3))),
+      shade: seg(t, 1.15, 1.7),
+      soft: seg(t, 1.3, 2.6) * (1 - 0.65 * seg(t, S0_LAND.t - 0.6, S0_LAND.t)),
+      marble: E.inOut(seg(t, 1.3, 2.9)),
+      edge: E.inOut(seg(t, 1.6, 2.9)),
+      fall: seg(t, fallStart, S0_LAND.t),        // 翻着落进锅里
+      cam: E.inOut(seg(t, 2.85, 5.0)),            // 镜头同时下降、转到第 2 场的机位
+      light: lerp(0.04, 1, E.inOut(seg(t, 2.9, 4.8))),
+      steam: seg(t, 3.6, 5.2),
+      landed: t - S0_LAND.t,
+    };
+    return st;
+  }
+
+  /* ---- 2D：画一页“真的”PowerPoint ---- */
+  drawSlide(ctx, st, k) {
+    const th = st.theme;
+    // 背景
+    if (th === 'white') { ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, LW, LH); }
+    else if (th === 'blue') {
+      const g = ctx.createLinearGradient(0, 0, LW, LH); g.addColorStop(0, '#06142b'); g.addColorStop(1, '#0d3366');
+      ctx.fillStyle = g; ctx.fillRect(0, 0, LW, LH);
+      ctx.strokeStyle = 'rgba(90,190,255,0.10)'; ctx.lineWidth = 1;
+      for (let x = 0; x <= LW; x += 80) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, LH); ctx.stroke(); }
+      for (let y = 0; y <= LH; y += 80) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(LW, y); ctx.stroke(); }
+      ctx.strokeStyle = 'rgba(80,200,255,0.4)'; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(1480, 640, 300, 0, Math.PI * 2); ctx.stroke();
+      ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(1480, 640, 220, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillStyle = '#3fd0ff'; ctx.fillRect(TITLE_X, 236, 140, 8);
+    } else if (th === 'purple') {
+      const g = ctx.createLinearGradient(0, 0, LW, LH); g.addColorStop(0, '#4b23d6'); g.addColorStop(0.55, '#a33bd6'); g.addColorStop(1, '#ff6b9e');
+      ctx.fillStyle = g; ctx.fillRect(0, 0, LW, LH);
+      ctx.fillStyle = 'rgba(255,255,255,0.12)';
+      ctx.beginPath(); ctx.arc(1560, 790, 380, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(1720, 250, 170, 0, Math.PI * 2); ctx.fill();
+    } else if (th === 'red') {
+      const g = ctx.createRadialGradient(960, 480, 100, 960, 540, 1100); g.addColorStop(0, '#c71e25'); g.addColorStop(1, '#8a0d14');
+      ctx.fillStyle = g; ctx.fillRect(0, 0, LW, LH);
+      ctx.strokeStyle = '#e3b85a'; ctx.lineWidth = 4; ctx.strokeRect(40, 40, LW - 80, LH - 80);
+      ctx.lineWidth = 1.5; ctx.strokeRect(56, 56, LW - 112, LH - 112);
+      ctx.fillStyle = '#e3b85a';
+      for (const [x, y] of [[40, 40], [LW - 40, 40], [40, LH - 40], [LW - 40, LH - 40]]) {
+        ctx.save(); ctx.translate(x, y); ctx.rotate(Math.PI / 4); ctx.fillRect(-12, -12, 24, 24); ctx.restore();
+      }
+    }
+
+    // 标题
+    ctx.textBaseline = 'middle';
+    if (th === 'white') { ctx.font = TITLE_FONT; ctx.fillStyle = '#000'; ctx.textAlign = 'left'; }
+    else if (th === 'red') { ctx.font = `bold 96px ${SERIF}`; ctx.fillStyle = '#f5d27a'; ctx.textAlign = 'center'; }
+    else { ctx.font = `600 88px ${CN}`; ctx.fillStyle = '#fff'; ctx.textAlign = 'left'; }
+    const tx = th === 'red' ? 960 : TITLE_X;
+    if (st.titleSel) drawSelBox(ctx, TITLE_BOX.x, TITLE_BOX.y, TITLE_BOX.w, TITLE_BOX.h);
+    ctx.fillText(st.title, tx, TITLE_Y + 4);
+    const tw = ctx.measureText(st.title).width;
+    let caretX = TITLE_X + tw;
+    if (st.comp) {
+      ctx.fillText(st.comp, caretX, TITLE_Y + 4);
+      const cw = ctx.measureText(st.comp).width;
+      ctx.fillStyle = '#000';
+      for (let x = caretX; x < caretX + cw; x += 6) ctx.fillRect(x, TITLE_Y + 52, 3, 2);
+      caretX += cw;
+    }
+    if (st.caretOn && (st.caretT < 0 || (st.caretT % 1.06) < 0.53)) {
+      ctx.fillStyle = '#000'; ctx.fillRect(caretX + 2, TITLE_Y - 42, 2.5, 92);
+    }
+
+    // 要点
+    if (th === 'white') {
+      if (st.bodySel) drawSelBox(ctx, BODY_BOX.x, BODY_BOX.y, BODY_BOX.w, BODY_BOX.h);
+      ctx.font = BUL_FONT; ctx.textBaseline = 'alphabetic'; ctx.textAlign = 'left';
+      (st.bulletTexts || BULLETS).forEach((s, i) => {
+        if (!st.bullets[i]) return;
+        const y = bulletY(i);
+        if (st.hl === i) {
+          const w = mw(BUL_FONT, s) * st.hlP;
+          ctx.fillStyle = '#c8c8c8'; ctx.fillRect(182, y - 52, w, 68);
+        }
+        ctx.fillStyle = '#000';
+        ctx.fillText('•', 146, y);
+        ctx.fillText(s, 182, y);
+      });
+      if (st.chartA > 0) this.drawChart(ctx, st, k);
+      if (st.chartSel) this.drawChartSel(ctx);
+    }
+
+    // 页脚
+    ctx.textBaseline = 'middle';
+    ctx.font = `24px ${ARIAL}`;
+    ctx.fillStyle = th === 'white' ? '#8b8b8b' : th === 'red' ? 'rgba(245,210,122,0.75)' : 'rgba(255,255,255,0.6)';
+    ctx.textAlign = 'center'; ctx.fillText('内部分享 | 2026.11', 960, 1030);
+    ctx.textAlign = 'right'; ctx.fillText(st.page || '1', 1788, 1030);
+
+    // 输入法候选窗
+    if (st.comp && st.cands) this.drawIME(ctx, st, caretX);
+  }
+
+  drawChart(ctx, st, k) {
+    ctx.save();
+    ctx.globalAlpha = st.chartA;
+    const cx = CHART_BOX.x + CHART_BOX.w / 2;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#595959'; ctx.font = `28px ${CN}`;
+    ctx.fillText('各月新模型发布数量', cx, CHART_BOX.y + 46);
+    ctx.lineWidth = 1.5; ctx.strokeStyle = '#d9d9d9';
+    ctx.font = `18px ${ARIAL}`;
+    for (let v = 0; v <= CH.max; v += 2) {
+      const y = Math.round(CH.y1 - v / CH.max * (CH.y1 - CH.y0)) + 0.5;
+      ctx.beginPath(); ctx.moveTo(CH.x0, y); ctx.lineTo(CH.x1, y); ctx.stroke();
+      ctx.textAlign = 'right'; ctx.fillText(String(v), CH.x0 - 12, y);
+    }
+    ctx.textAlign = 'center';
+    const pts = chartPts();
+    pts.forEach((p, i) => ctx.fillText(`${i + 1}月`, p.x, CH.y1 + 26));
+    ctx.strokeStyle = '#4472c4'; ctx.lineWidth = 4.5;
+    ctx.beginPath(); ctx.moveTo(cx - 70, CHART_BOX.y + CHART_BOX.h - 40); ctx.lineTo(cx - 30, CHART_BOX.y + CHART_BOX.h - 40); ctx.stroke();
+    ctx.textAlign = 'left'; ctx.fillText('发布数量', cx - 20, CHART_BOX.y + CHART_BOX.h - 40);
+    ctx.restore();
+    this.drawLine(ctx, st, k);
+  }
+
+  linePoints(st) {
+    const base = chartPts();
+    if (st.line.mode === 'static') return { pts: base, s: 0 };
+    if (st.line.mode === 'steam') {                // 第 7 场：线弯成一缕往上飘的蒸汽，静止
+      const n = 14, pts = [];
+      for (let i = 0; i < n; i++) { const f = i / (n - 1); pts.push({ x: 1404 + Math.sin(i * 0.95) * 75 * (0.35 + f), y: lerp(852, 400, f) }); }
+      return { pts, s: 1 };
+    }
+    const G = base[GRAB];
+    const dragPts = d => {
+      const D = { x: (st.line.D.x - G.x) * d, y: (st.line.D.y - G.y) * d };
+      const sig = 1.0 + 2.2 * d, n = base.length;
+      return base.map((p, i) => {
+        const w = Math.exp(-((i - GRAB) ** 2) / (2 * sig * sig));
+        const anchor = clamp(Math.min(i, n - 1 - i) / 2.5);
+        return { x: p.x + D.x * w * anchor, y: p.y + D.y * w * anchor };
+      });
+    };
+    if (st.line.mode === 'drag') return { pts: dragPts(st.line.d), s: clamp(st.line.d / 0.3) };
+    const r = st.line.r, P = dragPts(1);
+    return {
+      s: 1, r,
+      pts: P.map((p, i) => {
+        const lr = clamp(r * 1.25 - Math.abs(i - GRAB) * 0.03);
+        return { x: p.x + Math.sin(i * 0.8 + r * 5) * 60 * r, y: p.y - 1150 * Math.pow(lr, 1.6) };
+      }),
+    };
+  }
+
+  drawLine(ctx, st, k) {
+    const { pts, s, r } = this.linePoints(st);
+    if (r >= 1) return;
+    const spline = (off = 0) => {
+      ctx.beginPath(); ctx.moveTo(pts[0].x + off, pts[0].y);
+      for (let i = 0; i < pts.length - 1; i++) {
+        const p0 = pts[Math.max(i - 1, 0)], p1 = pts[i], p2 = pts[i + 1], p3 = pts[Math.min(i + 2, pts.length - 1)];
+        ctx.bezierCurveTo(p1.x + (p2.x - p0.x) * s / 6 + off, p1.y + (p2.y - p0.y) * s / 6,
+          p2.x - (p3.x - p1.x) * s / 6 + off, p2.y - (p3.y - p1.y) * s / 6, p2.x + off, p2.y);
+      }
+    };
+    ctx.save();
+    ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    if (r === undefined) {
+      ctx.strokeStyle = '#4472c4'; ctx.lineWidth = 4.5; spline(); ctx.stroke();
+    } else {
+      // 线变成几缕蒸汽往上飘：先变浅变粗，再散开
+      const wv = seg(r, 0, 0.3);
+      const R = Math.round(lerp(68, 196, wv)), G2 = Math.round(lerp(114, 204, wv)), B2 = Math.round(lerp(196, 220, wv));
+      const a = 1 - seg(r, 0.3, 1);
+      ctx.filter = `blur(${(2 + r * 9) * k}px)`;
+      ctx.strokeStyle = `rgba(${R},${G2},${B2},${a})`;
+      ctx.lineWidth = 4.5 + 30 * r; spline(); ctx.stroke();
+      ctx.strokeStyle = `rgba(${R},${G2},${B2},${a * 0.55})`;
+      ctx.lineWidth = 2 + 10 * r; spline(-22 * r); ctx.stroke(); spline(26 * r); ctx.stroke();
+      ctx.filter = 'none';
+    }
+    ctx.restore();
+  }
+
+  drawChartSel(ctx) {
+    const { x, y, w, h } = CHART_BOX;
+    drawSelBox(ctx, x, y, w, h, { rot: false });
+    // 图表右边那三个按钮：图表元素 / 图表样式 / 图表筛选器
+    const bx = x + w + 14;
+    for (let i = 0; i < 3; i++) {
+      const by = y + 6 + i * 46;
+      ctx.fillStyle = '#fff'; ctx.strokeStyle = '#c6c6c6'; ctx.lineWidth = 1.2;
+      ctx.fillRect(bx, by, 38, 38); ctx.strokeRect(bx + 0.5, by + 0.5, 37, 37);
+      ctx.strokeStyle = '#444'; ctx.fillStyle = '#444'; ctx.lineWidth = 2.2;
+      const cx = bx + 19, cy = by + 19;
+      if (i === 0) { ctx.beginPath(); ctx.moveTo(cx - 9, cy); ctx.lineTo(cx + 9, cy); ctx.moveTo(cx, cy - 9); ctx.lineTo(cx, cy + 9); ctx.stroke(); }
+      if (i === 1) {
+        ctx.save(); ctx.translate(cx, cy); ctx.rotate(-Math.PI / 4);
+        ctx.fillRect(-2, -11, 4, 12); ctx.fillRect(-5, 1, 10, 9); ctx.restore();
+      }
+      if (i === 2) { ctx.beginPath(); ctx.moveTo(cx - 10, cy - 8); ctx.lineTo(cx + 10, cy - 8); ctx.lineTo(cx + 2, cy + 1); ctx.lineTo(cx + 2, cy + 9); ctx.lineTo(cx - 2, cy + 7); ctx.lineTo(cx - 2, cy + 1); ctx.closePath(); ctx.fill(); }
+    }
+  }
+
+  drawIME(ctx, st, caretX) {
+    const x = caretX - 24, y = TITLE_Y + 66;
+    ctx.save();
+    ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+    const candFont = `30px ${CN}`, numFont = `22px ${ARIAL}`;
+    let w = 28;
+    const items = st.cands.map((c, i) => { const iw = mw(numFont, String(i + 1)) + 10 + mw(candFont, c); const it = { c, i, x: w, w: iw }; w += iw + 34; return it; });
+    w += 40;
+    const h = 104;
+    ctx.shadowColor = 'rgba(0,0,0,0.20)'; ctx.shadowBlur = 26; ctx.shadowOffsetY = 8;
+    ctx.fillStyle = '#fbfbfb';
+    ctx.beginPath(); ctx.roundRect(x, y, w, h, 10); ctx.fill();
+    ctx.shadowColor = 'transparent';
+    ctx.strokeStyle = '#e1e1e1'; ctx.lineWidth = 1; ctx.stroke();
+    ctx.fillStyle = '#1a1a1a'; ctx.font = `22px ${ARIAL}`;
+    ctx.fillText(st.comp, x + 26, y + 26);
+    for (const it of items) {
+      const ix = x + it.x, iy = y + 70;
+      if (it.i === st.sel) {
+        ctx.fillStyle = '#dce8f8'; ctx.beginPath(); ctx.roundRect(ix - 10, iy - 22, it.w + 20, 44, 6); ctx.fill();
+        ctx.fillStyle = '#0f5fc2'; ctx.fillRect(ix - 10, iy - 12, 3, 24);
+      }
+      ctx.font = numFont; ctx.fillStyle = '#6b6b6b'; ctx.fillText(String(it.i + 1), ix, iy + 1);
+      ctx.font = candFont; ctx.fillStyle = '#111'; ctx.fillText(it.c, ix + mw(numFont, String(it.i + 1)) + 10, iy);
+    }
+    ctx.strokeStyle = '#8a8a8a'; ctx.lineWidth = 2;
+    const ax = x + w - 30, ay = y + 70;
+    ctx.beginPath(); ctx.moveTo(ax - 4, ay - 7); ctx.lineTo(ax + 3, ay); ctx.lineTo(ax - 4, ay + 7); ctx.stroke();
+    ctx.restore();
+  }
+
+  /* ---- 3D 页面的形变，跟顶点着色器里的 disp() 一模一样，用来算角落在屏幕上的位置 ---- */
+  deform(x, y, d3) {
+    const cx = 8, cy = -4.5, L = Math.hypot(cx, cy), dx = cx / L, dy = cy / L;
+    const s = (x * dx + y * dy) / (cx * dx + cy * dy);
+    const f = Math.max(0, (s - 0.15) / 0.85);
+    let z = d3.lift * f * f * 3.2;
+    x += dx * d3.lift * f * f * 0.5; y += dy * d3.lift * f * f * 0.5;
+    z += d3.soft * 0.28 * Math.sin(x * 0.62 + d3.t * 1.1) * Math.sin(y * 0.85 - d3.t * 0.8 + 1.3);
+    return [x, y, z];
+  }
+  project(x, y, d3) {
+    const [px, py, pz] = this.deform(x, y, d3);
+    const v = this._v.set(px, py, pz).applyMatrix4(this.slice.matrixWorld).project(this.cam);
+    return { x: (v.x + 1) / 2 * LW, y: (1 - v.y) / 2 * LH };
+  }
+  applyD3(d3) {
+    const s = this.slice, u = this.sliceMat.uniforms;
+    if (!d3) {
+      s.position.set(0, 0, 0); s.rotation.set(0, 0, 0); s.scale.setScalar(1);
+    } else if (d3.fall <= 0) {
+      s.scale.setScalar(d3.zoom);
+      s.position.set(0, 0, 0.5 * d3.lift);
+      s.rotation.set(-0.22 * d3.lift, 0.14 * d3.lift, 0);
+    } else if (d3.landed > 0) {
+      // 落进汤里以后：跟第 2 场同一套漂法
+      const fp = floatPose(S0_LAND, d3.landed, 0);
+      const bob = -0.12 * Math.exp(-d3.landed * 5) * Math.sin(d3.landed * 12);
+      s.scale.setScalar(SLICE_SCALE);
+      s.position.set(fp.x, -fp.z, -PAGE_H + 0.05 + bob * SLICE_SCALE);
+      s.rotation.set(0, 0, fp.yaw);
+    } else {
+      // 从镜头前翻一个跟头，越落越快，最后平躺在汤面上
+      const a = E.inOut(d3.fall), z = E.in2(d3.fall);
+      const L = d3.landed > 0 ? d3.landed : 0;
+      const bob = L > 0 ? -0.12 * Math.exp(-L * 5) * Math.sin(L * 12) : 0;
+      s.scale.setScalar(lerp(0.74, SLICE_SCALE, a));
+      s.position.set(lerp(0, S0_LAND.x, a), lerp(0, -S0_LAND.z, a), lerp(0.5, -PAGE_H + 0.05, z) + bob * SLICE_SCALE);
+      s.rotation.set(lerp(-0.22, -Math.PI * 2, a), lerp(0.14, 0, a), lerp(0, S0_LAND.yaw, a));
+    }
+    s.updateMatrixWorld(true);
+    u.uLift.value = d3 ? d3.lift : 0; u.uSoft.value = d3 ? d3.soft : 0; u.uTime.value = d3 ? d3.t : 0;
+    u.uMarble.value = d3 ? d3.marble : 0; u.uEdge.value = d3 ? d3.edge : 0; u.uShade.value = d3 ? d3.shade : 0;
+    u.uCook.value = 0; u.uDim.value = 1;
+    // 落进汤里那一下开始变软、随汤动（第 2 场开头正好接上）
+    const wv = d3 && d3.landed > 0 ? 0.85 * E.out(seg(d3.landed, 0, 0.6)) : 0;
+    u.uWave.value = wv; u.uCurl.value = 0.18 * wv; u.uBend.value = 0.3 * wv * Math.sin(u.uTime.value * 0.8 + u.uPhase.value);
+    // 镜头：从正上方俯视页面（页面正好铺满），一路降到第 2 场的机位
+    const c = d3 ? d3.cam : 0;
+    this.cam.position.lerpVectors(CAM1.pos, CAM2.pos, c);
+    this.cam.quaternion.slerpQuaternions(CAM1.quat, CAM2.quat, c);
+    this.cam.updateMatrixWorld(true);
+  }
+
+  render(r, rt, b, t, amb, clock) {
+    const st = this.state(b, t);
+    const { cursor, d3, ...slideState } = st;
+    this.slide.setMips(!!d3);
+    this.slide.draw(JSON.stringify(slideState), (ctx, k) => this.drawSlide(ctx, st, k));
+
+    // 覆盖层：光标，以及第 4 拍里跟着页面走的选中框
+    let cur = cursor, selPoly = null;
+    if (d3) {
+      this.applyD3({ ...d3, fall: 0, cam: 0 });
+      const corner = this.project(8, -4.5, d3);
+      if (d3.t < 0.75) cur = cursor;
+      else if (d3.t < 1.15) cur = { ...mix2(cursor, corner, E.inOut(seg(d3.t, 0.75, 1.12))), type: d3.t > 1.0 ? 'nwse' : 'arrow', a: 1 };
+      else if (d3.t < 2.8) cur = { ...corner, type: 'nwse', a: 1 };
+      else {
+        this.applyD3(this.state(3, 2.8).d3);
+        const rel = this.project(8, -4.5, this.state(3, 2.8).d3);
+        cur = { ...rel, type: 'nwse', a: 1 - seg(d3.t, 2.8, 3.05) };
+      }
+      if (d3.sel > 0) {
+        selPoly = [[-8, 4.5], [0, 4.5], [8, 4.5], [8, 0], [8, -4.5], [0, -4.5], [-8, -4.5], [-8, 0]].map(([x, y]) => this.project(x, y, d3));
+      }
+    }
+    this.applyD3(d3);
+    this.world.apply({
+      cam: this.cam, show: !!d3, light: d3 ? d3.light : 0, time: t, clock, steam: d3 ? d3.steam : 0,
+      rips: d3 && d3.landed > 0 ? [[S0_LAND.x, S0_LAND.z, S0_LAND.t, 0.10]] : [],
+      slices: [0],
+    });
+
+    const ovKey = JSON.stringify([selPoly, d3 && d3.sel]);
+    this.over.draw(ovKey, ctx => {
+      if (selPoly) {
+        ctx.save(); ctx.globalAlpha = d3.sel;
+        ctx.strokeStyle = SEL_LINE; ctx.lineWidth = 1.5;
+        ctx.beginPath(); selPoly.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)); ctx.closePath(); ctx.stroke();
+        selPoly.forEach(p => handle(ctx, p.x, p.y));
+        ctx.restore();
+      }
+    });
+    // 光标：小块画布跟着光标走，画的位置还是原来的逻辑坐标，像素对齐
+    this.curP.mesh.visible = cur.a > 0;
+    if (cur.a > 0) {
+      this.curP.moveTo(Math.floor(cur.x) - 24, Math.floor(cur.y) - 24);
+      this.curP.draw(JSON.stringify(cur), ctx => drawCursor(ctx, cur.type, cur.x, cur.y, cur.a));
+    }
+
+    this.world.render(r, rt, this.cam, d3 ? seg(d3.cam, 0.75, 1) : 0);
+    r.setRenderTarget(rt);
+    r.render(this.ovScene, ORTHO);
+  }
+}
+
+/* =========================================================================
+   火锅世界（第 1 场第 4 拍和第 2 场共用，同一个镜头）
+   ========================================================================= */
+const PAGE_H = 14;                 // 幻灯片悬在汤面上方多高
+const SLICE_SCALE = 0.2;           // 肉片在锅里的大小（16×9 的页面缩到 3.2×1.8）
+const S1B4_DUR = 6.0;
+const S0_LAND = { t: 4.7, x: -0.8, z: 0.6, yaw: 0.35 };   // 第一片（就是那页幻灯片）落点
+const CAM1 = (() => {
+  const c = new THREE.PerspectiveCamera(30, 16 / 9, 0.1, 200);
+  c.position.set(0, PAGE_H + 4.5 / Math.tan(THREE.MathUtils.degToRad(15)), 0);
+  c.up.set(0, 0, -1); c.lookAt(0, PAGE_H, 0);
+  return { pos: c.position.clone(), quat: c.quaternion.clone() };
+})();
+const CAM2 = (() => {
+  const c = new THREE.PerspectiveCamera(30, 16 / 9, 0.1, 200);
+  c.position.set(0, 5.6, 12.6); c.lookAt(0, -0.5, -0.4);
+  return { pos: c.position.clone(), quat: c.quaternion.clone() };
+})();
+
+// 肉片在汤里的漂法：跟着翻滚的汤绕锅慢慢转，自己也打转。age=0 时正好在落点
+function floatPose(land, age, k = 0) {
+  const s = hash1(k * 7 + 3);
+  const w = (s > 0.5 ? 1 : -1) * (0.025 + 0.02 * s);
+  const r0 = Math.hypot(land.x, land.z), a0 = Math.atan2(land.z, land.x);
+  const r = Math.min(4.5, r0 + 0.45 * Math.sin(age * 0.45 + s * 6) * Math.min(1, age));
+  const a = a0 + w * age;
+  return { x: Math.cos(a) * r, z: Math.sin(a) * r, yaw: land.yaw + (s - 0.5) * 0.5 * age };
+}
+
+// 只写深度、不写颜色：用来让半分辨率的蒸汽层被锅、桌子挡住
+const DEPTH_ONLY = new THREE.MeshBasicMaterial({ colorWrite: false });
+
+class PotWorld {
+  constructor(slideTex) {
+    const sc = this.scene = new THREE.Scene();
+    this.atmo = new THREE.Scene();        // 蒸汽、汤面热气、前景蒸汽：单独画在半分辨率上，再叠回来
+    this.atmoQuad = new THREE.Scene();
+    this.atmoMat = new THREE.ShaderMaterial({ uniforms: { map: { value: null } }, vertexShader: PASS_VS, fragmentShader: ADD_FS,
+      transparent: true, blending: THREE.AdditiveBlending, depthTest: false, depthWrite: false });
+    const aq = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.atmoMat); aq.frustumCulled = false; this.atmoQuad.add(aq);
+    this.key = new THREE.Vector3(0.05, 0.6, -0.8).normalize();   // 灯在锅后上方：反光落在远处汤面
+    const U = this.U = { uKey: { value: this.key }, uCam: { value: new THREE.Vector3() }, uLight: { value: 1 }, uClock: { value: 0 }, uAge: { value: 0 } };
+
+    const table = new THREE.Mesh(new THREE.PlaneGeometry(90, 90),
+      new THREE.ShaderMaterial({ uniforms: { uLight: U.uLight }, vertexShader: WORLD_VS, fragmentShader: TABLE_FS }));
+    this.blur = new BlurPass();
+    table.rotation.x = -Math.PI / 2; table.position.y = -1.2;
+
+    // 铜锅：浅口、带外翻的锅沿
+    const prof = [[0, -0.95], [5.5, -0.95], [5.85, -0.86], [6.0, -0.62], [6.04, 0.45], [6.12, 0.72], [6.5, 0.84], [6.72, 0.8],
+      [6.72, 0.66], [6.42, 0.5], [6.34, -0.85], [6.05, -1.15], [5.4, -1.2], [0, -1.2]].map(([x, y]) => new THREE.Vector2(x, y));
+    const pot = new THREE.Mesh(new THREE.LatheGeometry(prof, 180),
+      new THREE.ShaderMaterial({ uniforms: U, vertexShader: WORLD_VS, fragmentShader: POT_FS, side: THREE.DoubleSide }));
+
+    this.soupU = {
+      uTime: { value: 0 }, uClock: { value: 0 }, uBoil: { value: 1 }, uLight: U.uLight, uCam: U.uCam, uKey: U.uKey, uAge: U.uAge,
+      uRip: { value: Array.from({ length: 8 }, () => new THREE.Vector4()) },
+    };
+    const soup = new THREE.Mesh(new THREE.CircleGeometry(6.03, 160),
+      new THREE.ShaderMaterial({ uniforms: this.soupU, vertexShader: WORLD_VS, fragmentShader: SOUP_FS, transparent: true, depthWrite: false }));
+    soup.rotation.x = -Math.PI / 2;
+    this.env = [table, pot, soup];
+    this.env.forEach(m => sc.add(m));
+
+    // 肉片都挂在“页面坐标系”下面：本地 z 朝上，正好是第 1 场镜头看页面的方向
+    this.group = new THREE.Group();
+    this.group.position.y = PAGE_H; this.group.rotation.x = -Math.PI / 2;
+    sc.add(this.group);
+    this.slices = [];
+    for (let i = 0; i < 12; i++) {
+      const geo = i === 0 ? new THREE.PlaneGeometry(16, 9, 160, 90) : new THREE.PlaneGeometry(16, 9, 96, 54);
+      const m = new THREE.ShaderMaterial({
+        uniforms: {
+          map: { value: slideTex }, uLift: { value: 0 }, uSoft: { value: 0 }, uTime: { value: 0 }, uCook: { value: 0 },
+          uMarble: { value: i ? 1 : 0 }, uEdge: { value: i ? 1 : 0 }, uShade: { value: i ? 1 : 0 },
+          uSeed: { value: i ? hash1(i * 13 + 5) * 10 : 0 }, uDim: { value: 1 },
+          uWave: { value: 0 }, uBend: { value: 0 }, uCurl: { value: 0 }, uPhase: { value: hash1(i + 31) * 6.28 }, uL: { value: new THREE.Vector3(-0.35, 0.6, 0.72) },
+        },
+        vertexShader: SLICE_VS, fragmentShader: SLICE_FS, side: THREE.DoubleSide,
+      });
+      const mesh = new THREE.Mesh(geo, m);
+      mesh.frustumCulled = false;
+      this.slices.push(mesh); this.group.add(mesh);
+    }
+
+    this.steam = [];
+    const sg = new THREE.PlaneGeometry(1, 1);
+    for (let i = 0; i < 30; i++) {
+      const m = new THREE.ShaderMaterial({
+        uniforms: { uSeed: { value: hash1(i + 40) }, uTime: { value: 0 }, uAlpha: { value: 0 } },
+        vertexShader: BASIC_VS, fragmentShader: STEAM_FS, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+      });
+      const mesh = new THREE.Mesh(sg, m);
+      mesh.userData = { seed: hash1(i + 7), x: ((i + 0.5) / 30 * 2 - 1) * 5.2 + (hash1(i + 90) - 0.5), z: -4 + hash1(i + 20) * 6.5, speed: 0.09 + hash1(i + 70) * 0.07 };
+      mesh.renderOrder = 10;
+      this.steam.push(mesh); this.atmo.add(mesh);
+    }
+    // 汤面上贴着一层热气
+    this.haze = [0.18, 0.34, 0.55].map((y, i) => {
+      const m = new THREE.Mesh(new THREE.CircleGeometry(6.2, 64), new THREE.ShaderMaterial({
+        uniforms: { uClock: U.uClock, uAlpha: { value: 0 }, uSeed: { value: i * 0.37 } },
+        vertexShader: WORLD_VS, fragmentShader: HAZE_FS, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+      }));
+      m.rotation.x = -Math.PI / 2; m.position.y = y; m.renderOrder = 9; this.atmo.add(m);
+      return m;
+    });
+    // 镜头前飘过去的大团蒸汽
+    this.fore = [];
+    for (let i = 0; i < 7; i++) {
+      const m = new THREE.Mesh(sg, new THREE.ShaderMaterial({
+        uniforms: { uSeed: { value: hash1(i + 140) }, uTime: { value: 0 }, uAlpha: { value: 0 } },
+        vertexShader: BASIC_VS, fragmentShader: STEAM_FS, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+      }));
+      m.userData = { seed: hash1(i + 60), y: 1.6 + hash1(i + 61) * 1.8, z: 6.5 + hash1(i + 62) * 2.5, speed: 0.035 + hash1(i + 63) * 0.03 };
+      m.renderOrder = 11; this.fore.push(m); this.atmo.add(m);
+    }
+    this._l = new THREE.Vector3();
+  }
+  resize(W, H) {
+    this.blur.resize(W, H);
+    if (this.atmoRT) this.atmoRT.dispose();
+    this.atmoRT = new THREE.WebGLRenderTarget(Math.ceil(W / 2), Math.ceil(H / 2), { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: false, depthBuffer: true });
+    this.atmoMat.uniforms.map.value = this.atmoRT.texture;
+  }
+  // blur：远处（画面上方）虚化的程度，0 就直接画
+  render(r, target, cam, blur = 0) {
+    this.renderWith(r, target, cam, { blur, max: 7, band: [0.42, 0.95] });
+  }
+  // 先画实体（可带景深），再把半分辨率的蒸汽层加上去。extra / extraAtmo 是第 4 场自己的东西
+  renderWith(r, target, cam, { blur = 0, max = 7, band = [0.42, 0.95], extra = null, extraAtmo = null }) {
+    const solid = () => { r.render(this.scene, cam); if (extra) r.render(extra, cam); };
+    if (blur <= 0.001) { r.setRenderTarget(target); r.setClearColor(0x000000, 1); r.clear(); solid(); }
+    else this.blur.run(r, target, solid, { amt: blur, max, band });
+    const vis = o => o.children.some(m => m.visible);
+    if (!vis(this.atmo) && !(extraAtmo && vis(extraAtmo))) return;
+    r.setRenderTarget(this.atmoRT); r.setClearColor(0x000000, 0); r.clear();
+    this.scene.overrideMaterial = DEPTH_ONLY; r.render(this.scene, cam); this.scene.overrideMaterial = null;
+    if (extra) { extra.overrideMaterial = DEPTH_ONLY; r.render(extra, cam); extra.overrideMaterial = null; }
+    r.render(this.atmo, cam); if (extraAtmo) r.render(extraAtmo, cam);
+    r.setRenderTarget(target); r.render(this.atmoQuad, ORTHO);
+    r.setClearColor(0x000000, 1);
+  }
+
+  // 把肉片放到世界里的汤面上（世界坐标 → 页面坐标系）
+  placeOnSoup(i, { x, y = 0.05, z, yaw = 0, flip = 0, scale = SLICE_SCALE }) {
+    const m = this.slices[i];
+    m.material.uniforms.uDim.value = 1;
+    m.position.set(x, -z, y - PAGE_H); m.rotation.set(flip, 0, yaw); m.scale.setScalar(scale);
+    m.updateMatrixWorld(true);
+  }
+  setMeat(i, { cook = 0, soft = 0, time = 0, wave = 0.85 }) {
+    const u = this.slices[i].material.uniforms;
+    u.uCook.value = cook; u.uSoft.value = soft; u.uTime.value = time;
+    u.uWave.value = wave; u.uCurl.value = 0.18 * wave; u.uBend.value = 0.3 * wave * Math.sin(time * 0.8 + u.uPhase.value);
+    u.uLift.value = 0; u.uMarble.value = 1; u.uEdge.value = 1; u.uShade.value = 1;
+  }
+
+  apply({ cam, show, light, time, clock, steam, rips, slices, age = 0, fore = steam }) {
+    this.env.forEach(m => m.visible = show);
+    this.U.uLight.value = light; this.U.uAge.value = age;
+    this.U.uCam.value.copy(cam.position);
+    this.U.uClock.value = clock;
+    this.haze.forEach(m => { m.visible = show; m.material.uniforms.uAlpha.value = 0.16 * steam; });
+    for (const m of this.fore) {
+      const { seed, y, z, speed } = m.userData;
+      const ph = (clock * speed + seed) % 1;
+      m.visible = show && fore > 0;
+      m.position.set(-11 + ph * 22, y + Math.sin(clock * 0.3 + seed * 5) * 0.4, z);
+      m.scale.set(6, 4.2, 1);
+      m.quaternion.copy(cam.quaternion);
+      m.material.uniforms.uTime.value = clock * 0.6;
+      m.material.uniforms.uAlpha.value = Math.sin(ph * Math.PI) * 0.22 * fore;
+    }
+    this.soupU.uTime.value = time; this.soupU.uClock.value = clock;
+    const R = this.soupU.uRip.value;
+    const rs = rips.slice(-8);
+    for (let i = 0; i < 8; i++) { const q = rs[i]; R[i].set(q ? q[0] : 0, q ? q[1] : 0, q ? q[2] : 0, q ? q[3] : 0); }
+    const lv = this._l.copy(this.key).transformDirection(cam.matrixWorldInverse);
+    this.slices.forEach((m, i) => { m.visible = slices.includes(i); m.material.uniforms.uL.value.copy(lv); });
+    for (const m of this.steam) {
+      const { seed, x, z, speed } = m.userData;
+      const life = (clock * speed + seed) % 1;
+      m.visible = show && steam > 0;
+      m.position.set(x + Math.sin(clock * 0.4 + seed * 6) * 0.5, 0.2 + life * 6.5, z);
+      const sz = 1.4 + life * 3.6;
+      m.scale.set(sz * 0.8, sz * 1.3, 1);
+      m.quaternion.copy(cam.quaternion);
+      m.material.uniforms.uTime.value = clock;
+      m.material.uniforms.uAlpha.value = seg(life, 0, 0.15) * Math.pow(1 - life, 1.3) * 0.4 * steam;
+    }
+  }
+}
+
+/* =========================================================================
+   第 2 场：老了老了
+   ========================================================================= */
+const S1_LAND = { x: 2.4, z: -1.6, yaw: -0.45 };                 // 第 1 拍落下的第二片
+const S2_LANDS = [                                                 // 第 2 拍九片散落的落点：越新的越靠近镜头
+  [-2.9, -2.9, 0.4], [1.5, -3.4, -0.6], [3.7, -1.3, 1.1],
+  [-3.9, 0.1, -0.3], [0.2, -1.2, 0.8], [3.0, 1.3, -1.0],
+  [-3.1, 2.5, 0.5], [3.3, 2.5, -0.2], [0.0, 3.3, 0.15],
+].map(([x, z, yaw]) => ({ x, z, yaw, scale: 0.155 }));
+const S2_DROP_DAYS = [1, 2, 3, 4, 5, 6, 8, 9, 10];               // 十天九片（第 7 天没发）
+const S2_DAY0 = 0.35, S2_DAY = 0.6, S2_FALL = 0.42;
+const dayAt = d => S2_DAY0 + (d - 1) * S2_DAY;
+
+class Scene2 {
+  constructor(def, world) {
+    this.def = def; this.world = world;
+    this.beats = def.beats.map((b, i) => ({ ...b, dur: [4.4, dayAt(10) + S2_FALL + 1.6][i] }));
+    this.cam = new THREE.PerspectiveCamera(30, 16 / 9, 0.1, 200);
+    this.cam.position.copy(CAM2.pos); this.cam.quaternion.copy(CAM2.quat); this.cam.updateMatrixWorld(true);
+    this.text = new Surface();
+    this.cap = new Panel(0, 700, 1920, 380);
+    this.ovScene = new THREE.Scene(); this.ovScene.add(fullQuad(this.text.tex)); this.ovScene.add(this.cap.mesh);
+  }
+  resize(W, H) { this.text.resize(W, H); if (this.cap) this.cap.resize(W, H); }
+
+  // 一片肉从上面翻着掉进汤里，落下以后跟着汤漂。返回是否已经出现
+  place(i, land, t0, T, y = 0.05, k = i) {
+    const f = seg(T, t0, t0 + S2_FALL);
+    if (f <= 0) return false;
+    const L = T - t0 - S2_FALL;
+    const sc = land.scale || SLICE_SCALE;
+    if (L <= 0) {
+      this.world.placeOnSoup(i, { x: land.x, z: land.z, y: lerp(6.5, 0.05, E.in2(f)), yaw: land.yaw + (1 - f) * 0.8, flip: (1 - E.out(f)) * Math.PI * 1.2, scale: sc });
+    } else {
+      const fp = floatPose(land, L, k);
+      const bob = -0.12 * Math.exp(-L * 5) * Math.sin(L * 12) * sc;
+      this.world.placeOnSoup(i, { x: fp.x, z: fp.z, y: y + bob, yaw: fp.yaw, scale: sc });
+    }
+    return true;
+  }
+
+  render(r, rt, b, t, amb, clock) {
+    const w = this.world, d1 = this.beats[0].dur;
+    const T = b === 0 ? t : d1 + t;                 // 场内连续时间（第 2 拍接着第 1 拍）
+    const show = [0];
+    const rips = [[S0_LAND.x, S0_LAND.z, S0_LAND.t - S1B4_DUR, 0.10]];
+    const meatT = S1B4_DUR + T;                     // 肉片的软波动接着第 1 场的时间走
+    const age0 = S1B4_DUR - S0_LAND.t + T;          // 第 0 片落进汤里多久了
+
+    // 第 0 片：那页幻灯片。先涮到刚好，再没人捞，变老、卷边、沉到锅底（透过清汤看得见）
+    const c0 = 0.35 * E.inOut(seg(T, 0.2, 1.3)) + 0.65 * E.inOut(seg(T, 2.1, 3.8));
+    const fp0 = floatPose(S0_LAND, age0, 0);
+    const bob0 = -0.12 * Math.exp(-age0 * 5) * Math.sin(age0 * 12) * SLICE_SCALE;
+    w.placeOnSoup(0, { x: fp0.x, z: fp0.z, yaw: fp0.yaw, y: 0.05 + bob0 - 0.4 * E.inOut(seg(T, 2.6, 4.2)) - 0.35 * seg(T, d1, d1 + 2.5) });
+    w.setMeat(0, { cook: c0, time: meatT, wave: 0.85 * (1 - 0.6 * seg(T, 2.6, 4.2)) });
+
+    // 第 1 片：第 1 拍落到旁边的新肉。第 2 拍里也老了、沉了
+    const sink1 = 0.6 * E.inOut(seg(T, d1 + 1.0, d1 + 3.2));
+    if (this.place(1, S1_LAND, 1.3, T, 0.05 - sink1)) {
+      show.push(1);
+      rips.push([S1_LAND.x, S1_LAND.z, 1.3 + S2_FALL, 0.08]);
+      w.setMeat(1, { cook: E.inOut(seg(T, d1 + 0.2, d1 + 2.4)), time: meatT + 3, wave: 0.85 * (1 - 0.5 * sink1) });
+    }
+
+    // 第 2 拍：十天九片，每落一片新的，前面的都老一级；老透了的慢慢沉下去
+    let day = 0;
+    if (b === 1) {
+      for (let d = 1; d <= 10; d++) if (t >= dayAt(d)) day = d;
+      const lands = S2_DROP_DAYS.map(d => dayAt(d) + 0.05 + S2_FALL);
+      S2_DROP_DAYS.forEach((d, k) => {
+        const i = 2 + k;
+        let cook = 0;
+        for (let j = k + 1; j < 9; j++) cook += E.inOut(seg(t, lands[j], lands[j] + 0.35)) / 8;
+        const sink = 0.45 * smoothstep01(seg(cook, 0.7, 1));
+        if (!this.place(i, S2_LANDS[k], d1 + dayAt(d) + 0.05, T, 0.05 - sink, i)) return;
+        show.push(i);
+        rips.push([S2_LANDS[k].x, S2_LANDS[k].z, d1 + lands[k], 0.07]);
+        w.setMeat(i, { cook, time: meatT + k * 1.7, wave: 0.85 * (1 - 0.5 * sink / 0.45) });
+      });
+    }
+
+    w.apply({ cam: this.cam, show: true, light: 1, time: T, clock, steam: 1, rips: rips.sort((p, q) => p[2] - q[2]).filter(q => q[2] <= T), slices: show });
+
+    // 左下角的字 + 暗角
+    const beat = this.def.beats[b];
+    const a = Math.round(E.out(seg(t, 0.1, 0.7)) * 30) / 30;
+    const sub = b === 1 ? `${beat.sub}　·　第 ${Math.max(day, 1)} 天` : beat.sub;
+    // 暗角不随拍子变：只在尺寸变化时画一次；底部压暗和字画在一小块局部画布上，淡入淡出只改透明度、不重画
+    this.text.draw('vig', ctx => {
+      const g = ctx.createRadialGradient(960, 500, 520, 960, 540, 1250);
+      g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(0,0,0,0.6)');
+      ctx.fillStyle = g; ctx.fillRect(0, 0, LW, LH);
+    });
+    this.cap.draw(JSON.stringify([b, sub]), ctx => {
+      const lg = ctx.createLinearGradient(0, 760, 0, LH);
+      lg.addColorStop(0, 'rgba(0,0,0,0)'); lg.addColorStop(1, `rgba(0,0,0,${0.55 })`);
+      ctx.fillStyle = lg; ctx.fillRect(0, 760, LW, LH - 760);
+      drawCornerText(ctx, beat.main, sub, 1);
+    });
+    this.cap.mesh.material.uniforms.uAlpha.value = a;
+
+    w.render(r, rt, this.cam, 1);
+    r.setRenderTarget(rt);
+    r.render(this.ovScene, ORTHO);
+  }
+}
+const smoothstep01 = x => x * x * (3 - 2 * x);
+function drawCornerText(ctx, main, sub, a = 1) {
+  if (a <= 0) return;
+  ctx.save();
+  ctx.globalAlpha = a; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+  ctx.shadowColor = 'rgba(0,0,0,0.6)'; ctx.shadowBlur = 18; ctx.shadowOffsetY = 2;
+  if (main) { ctx.fillStyle = '#fff6ec'; ctx.font = `600 64px ${CN}`; ctx.fillText(main, 96, sub ? 930 : 980); }
+  if (sub) { ctx.fillStyle = 'rgba(255,238,220,0.78)'; ctx.font = `30px ${CN}`; ctx.fillText(sub, 98, 990); }
+  ctx.restore();
+}
+
+
+/* =========================================================================
+   第 3 场：照着元素周期表发模型
+   ========================================================================= */
+const ELEMENTS = ('H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn Ga Ge As Se Br Kr ' +
+  'Rb Sr Y Zr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te I Xe Cs Ba La Ce Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Yb Lu Hf Ta W Re Os ' +
+  'Ir Pt Au Hg Tl Pb Bi Po At Rn Fr Ra Ac Th Pa U Np Pu Am Cm Bk Cf Es Fm Md No Lr Rf Db Sg Bh Hs Mt Ds Rg Cn Nh Fl Mc Lv Ts Og').split(' ');
+function elemCR(Z) {                     // [列, 行]，镧系、锕系放在下面单独两行
+  if (Z === 1) return [1, 1]; if (Z === 2) return [18, 1];
+  if (Z <= 4) return [Z - 2, 2]; if (Z <= 10) return [Z + 8, 2];
+  if (Z <= 12) return [Z - 10, 3]; if (Z <= 18) return [Z, 3];
+  if (Z <= 36) return [Z - 18, 4]; if (Z <= 54) return [Z - 36, 5];
+  if (Z <= 56) return [Z - 54, 6]; if (Z <= 71) return [Z - 54, 9]; if (Z <= 86) return [Z - 68, 6];
+  if (Z <= 88) return [Z - 86, 7]; if (Z <= 103) return [Z - 86, 10]; return [Z - 100, 7];
+}
+const PT = { pw: 1.12, ph: 1.32, w: 1.0, h: 1.2, d: 0.16, rowC: 5.5 };
+const slotXZ = Z => { const [c, r] = elemCR(Z); return [(c - 9.5) * PT.pw, (r - PT.rowC) * PT.ph]; };
+const HEROES = {
+  6: { name: '碳', en: 'Carbon', date: '11.10' }, 10: { name: '氖', en: 'Neon', date: '11.18' },
+  18: { name: '氩', en: 'Argon' }, 1: { name: '氢', en: 'Hydrogen' },
+};
+const NAVY = '#1f3d7a';
+// 正上方俯视的机位：整张表正好装进画面，漏勺的勺眼就对着这些格子
+const CAM3A = (() => {
+  const c = new THREE.PerspectiveCamera(30, 16 / 9, 0.1, 200);
+  c.position.set(0, 25.6, 0); c.up.set(0, 0, -1); c.lookAt(0, 0, 0);
+  return { pos: c.position.clone(), quat: c.quaternion.clone() };
+})();
+const CAM3B = (() => {
+  const c = new THREE.PerspectiveCamera(30, 16 / 9, 0.1, 200);
+  c.position.set(0, 15.5, 13.5); c.lookAt(0, -0.5, 0.2);
+  return { pos: c.position.clone(), quat: c.quaternion.clone() };
+})();
+
+const TILE_VS = `varying vec3 vLocal; varying vec3 vN; varying vec3 vW;
+void main(){ vLocal = position; vN = normalize(mat3(modelMatrix) * normal); vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz;
+  gl_Position = projectionMatrix * viewMatrix * w; }`;
+const TILE_FS = `
+uniform sampler2D map; uniform vec4 uCell; uniform float uAge, uGlow, uSeed; uniform vec3 uKey, uCam;
+varying vec3 vLocal; varying vec3 vN; varying vec3 vW;
+${NOISE_GLSL}
+void main(){
+  vec3 N = normalize(vN); vec3 V = normalize(uCam - vW); vec3 L = normalize(uKey);
+  bool face = vLocal.z > 0.074;
+  vec3 col;
+  if (face) { vec2 uv = clamp(vLocal.xy / vec2(1.0, 1.2) + 0.5, 0.0, 1.0); col = texture2D(map, uCell.xy + uv * uCell.zw).rgb; }
+  else col = vec3(0.13, 0.21, 0.40);
+  col = mix(col * vec3(0.58, 0.60, 0.64), col, uGlow);             // 没亮的牌子是灰白的
+  // 老了：搪瓷发黄发灰，掉瓷生锈
+  float chip = uAge <= 0.0 ? 0.0 : smoothstep(0.7, 0.75, fbm(vLocal.xy * 13.0 + uSeed * 9.0)) + smoothstep(0.08, 0.0, 0.5 - max(abs(vLocal.x) - 0.0, abs(vLocal.y) * 0.83)) * smoothstep(0.55, 0.65, fbm(vLocal.xy * 9.0 + 3.0));
+  vec3 aged = mix(dot(col, vec3(0.333)) * vec3(0.84, 0.76, 0.62), vec3(0.40, 0.25, 0.14), clamp(chip, 0.0, 1.0) * 0.75);
+  col = mix(col, aged, uAge);
+  float diff = max(dot(N, L), 0.0);
+  float spec = pow(max(dot(N, normalize(L + V)), 0.0), 80.0) * (1.0 - 0.8 * uAge);
+  col = col * (0.5 + 0.6 * diff) + vec3(1.0) * spec * 0.3;
+  if (face) col += vec3(1.0, 0.8, 0.45) * 0.10 * uGlow * (1.0 - uAge);
+  gl_FragColor = vec4(col, 1.0);
+}`;
+const TABLE3_FS = `
+varying vec3 vW; varying vec3 vN;
+${NOISE_GLSL}
+void main(){
+  vec2 p = vW.xz;
+  vec3 col = vec3(0.07, 0.075, 0.09) * (0.85 + 0.3 * fbm(p * 2.5));
+  float pool = 0.25 + 1.0 * exp(-dot(p - vec2(0.0, 1.5), p - vec2(0.0, 1.5)) / 140.0);
+  gl_FragColor = vec4(col * pool, 1.0);
+}`;
+const SHADOW_FS = `varying vec2 vUv; uniform float uOp;
+void main(){ vec2 d = abs(vUv - 0.5) * 2.0; float a = (1.0 - smoothstep(0.55, 1.0, d.x)) * (1.0 - smoothstep(0.55, 1.0, d.y));
+  gl_FragColor = vec4(0.0, 0.0, 0.0, a * uOp); }`;
+const STICKER_FS = `uniform sampler2D map; uniform float uShine, uAlpha; varying vec2 vUv;
+void main(){ vec4 t = texture2D(map, vUv); float band = exp(-pow((vUv.x + vUv.y) * 0.5 - (uShine * 1.6 - 0.3), 2.0) * 120.0);
+  gl_FragColor = vec4(t.rgb + band * t.a * 0.8, t.a * uAlpha); }`;
+
+function enamelFace(ctx, W, H, { num, sym, name, en, date, dateRoll, symSize }) {
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, '#fbf8f1'); g.addColorStop(1, '#ebe4d6');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  const k = W / 512;
+  ctx.strokeStyle = NAVY; ctx.lineWidth = 16 * k; ctx.beginPath(); ctx.roundRect(12 * k, 12 * k, W - 24 * k, H - 24 * k, 30 * k); ctx.stroke();
+  ctx.lineWidth = 3 * k; ctx.beginPath(); ctx.roundRect(34 * k, 34 * k, W - 68 * k, H - 68 * k, 18 * k); ctx.stroke();
+  ctx.fillStyle = NAVY; ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left'; ctx.font = `bold ${56 * k}px Arial`; ctx.fillText(String(num), 58 * k, 92 * k);
+  ctx.textAlign = 'center'; ctx.font = `bold ${(symSize || 230) * k}px Arial`; ctx.fillText(sym, W / 2, (name ? 250 : 320) * k);
+  if (name) { ctx.font = `600 ${62 * k}px ${CN}`; ctx.fillText(name, W / 2, 400 * k); }
+  if (en) { ctx.font = `600 ${40 * k}px Arial`; ctx.fillStyle = '#334a78'; ctx.fillText(`Gemini 4 ${en}`, W / 2, 478 * k); }
+  if (date) {
+    ctx.save();
+    const y = 548 * k, a = date.alpha ?? 1;
+    ctx.globalAlpha = a; ctx.fillStyle = '#9a2b20'; ctx.font = `bold ${44 * k}px Arial`;
+    if (dateRoll) {                       // 里程表一样滚：只有“日”在动
+      const { from, to, f } = dateRoll;
+      ctx.textAlign = 'right'; ctx.fillText('11.', W / 2 - 4 * k, y);
+      ctx.beginPath(); ctx.rect(W / 2 - 4 * k, y - 28 * k, 80 * k, 56 * k); ctx.clip();
+      ctx.textAlign = 'left';
+      ctx.fillText(String(from).padStart(2, '0'), W / 2 - 4 * k, y - f * 52 * k);
+      ctx.fillText(String(to).padStart(2, '0'), W / 2 - 4 * k, y + (1 - f) * 52 * k);
+    } else { ctx.textAlign = 'center'; ctx.fillText(date.text, W / 2, y); }
+    ctx.restore();
+  }
+}
+
+class Scene3 {
+  constructor(def) {
+    this.def = def;
+    this.beats = def.beats.map((b, i) => ({ ...b, dur: [3.3, 4.7, 4.3][i] }));
+    this.cam = new THREE.PerspectiveCamera(30, 16 / 9, 0.1, 200);
+    this.key = new THREE.Vector3(-0.35, 1.0, 0.55).normalize();
+    this.bg = new THREE.Scene(); this.fg = new THREE.Scene();
+    this.blur = new BlurPass();
+    this.text = new Surface();
+    this.cap = new Panel(0, 700, 1920, 380);
+    this.ovScene = new THREE.Scene(); this.ovScene.add(fullQuad(this.text.tex)); this.ovScene.add(this.cap.mesh);
+
+    // 118 块牌子的图集：16 列 × 8 行
+    const ac = document.createElement('canvas'); ac.width = 16 * 128; ac.height = 8 * 154;
+    const actx = ac.getContext('2d');
+    ELEMENTS.forEach((sym, i) => {
+      const c = i % 16, r = Math.floor(i / 16);
+      actx.save(); actx.translate(c * 128, r * 154);
+      enamelFace(actx, 128, 154, { num: i + 1, sym, symSize: sym.length > 1 ? 190 : 230 });
+      actx.restore();
+    });
+    const atlas = new THREE.CanvasTexture(ac); atlas.colorSpace = THREE.NoColorSpace; atlas.anisotropy = 8;
+
+    const table = new THREE.Mesh(new THREE.PlaneGeometry(90, 90), new THREE.ShaderMaterial({ vertexShader: WORLD_VS, fragmentShader: TABLE3_FS }));
+    table.rotation.x = -Math.PI / 2; this.bg.add(table);
+    const geo = new RoundedBoxGeometry(PT.w, PT.h, PT.d, 3, 0.07);
+    const shGeo = new THREE.PlaneGeometry(1.45, 1.65);
+    const shMat = new THREE.ShaderMaterial({ uniforms: { uOp: { value: 0.6 } }, vertexShader: BASIC_VS, fragmentShader: SHADOW_FS, transparent: true, depthWrite: false });
+    this.tiles = {}; this.shadows = {};
+    for (let Z = 1; Z <= 118; Z++) {
+      const i = Z - 1, c = i % 16, r = Math.floor(i / 16);
+      const m = new THREE.Mesh(geo, new THREE.ShaderMaterial({
+        uniforms: { map: { value: atlas }, uCell: { value: new THREE.Vector4(c / 16, 1 - (r + 1) / 8, 1 / 16, 1 / 8) },
+          uAge: { value: 0 }, uGlow: { value: 0 }, uSeed: { value: hash1(Z) }, uKey: { value: this.key }, uCam: { value: new THREE.Vector3() } },
+        vertexShader: TILE_VS, fragmentShader: TILE_FS,
+      }));
+      m.userData.atlasCell = m.material.uniforms.uCell.value.clone();
+      this.tiles[Z] = m; this.bg.add(m);
+      const sh = new THREE.Mesh(shGeo, shMat); sh.rotation.x = -Math.PI / 2;
+      const [x, z] = slotXZ(Z); sh.position.set(x + 0.08, 0.004, z + 0.1);
+      this.shadows[Z] = sh; this.bg.add(sh);
+    }
+    // 四块主角牌子的大牌面
+    this.heroFace = {};
+    for (const Z of Object.keys(HEROES).map(Number)) {
+      const surf = document.createElement('canvas'); surf.width = 512; surf.height = 614;
+      const tex = new THREE.CanvasTexture(surf); tex.colorSpace = THREE.NoColorSpace; tex.anisotropy = 8;
+      this.heroFace[Z] = { c: surf, ctx: surf.getContext('2d'), tex, key: null };
+    }
+    // “最强”贴纸：金色圆章，轴心在左边缘，方便“揭下来”
+    const sc = document.createElement('canvas'); sc.width = sc.height = 256;
+    const sx = sc.getContext('2d');
+    sx.translate(128, 128);
+    sx.beginPath();
+    for (let i = 0; i < 48; i++) { const a = i / 48 * Math.PI * 2, rr = i % 2 ? 112 : 124; sx.lineTo(Math.cos(a) * rr, Math.sin(a) * rr); }
+    sx.closePath();
+    const gg = sx.createRadialGradient(-30, -40, 10, 0, 0, 130); gg.addColorStop(0, '#fff1b8'); gg.addColorStop(0.5, '#e8b93e'); gg.addColorStop(1, '#a8741a');
+    sx.fillStyle = gg; sx.fill();
+    sx.strokeStyle = 'rgba(120,70,10,0.8)'; sx.lineWidth = 4; sx.beginPath(); sx.arc(0, 0, 92, 0, Math.PI * 2); sx.stroke();
+    sx.fillStyle = '#9a1b12'; sx.textAlign = 'center'; sx.textBaseline = 'middle';
+    sx.font = `900 74px ${CN}`; sx.fillText('最强', 0, 6);
+    sx.font = `600 24px ${CN}`; sx.fillText('官 方', 0, -52);
+    const stTex = new THREE.CanvasTexture(sc); stTex.colorSpace = THREE.NoColorSpace;
+    const stGeo = new THREE.PlaneGeometry(0.62, 0.62); stGeo.translate(0.31, 0, 0);
+    this.sticker = new THREE.Mesh(stGeo, new THREE.ShaderMaterial({
+      uniforms: { map: { value: stTex }, uShine: { value: 0 }, uAlpha: { value: 1 } }, vertexShader: BASIC_VS, fragmentShader: STICKER_FS,
+      transparent: true, side: THREE.DoubleSide, depthWrite: false,
+    }));
+    this.sticker.renderOrder = 5;
+    this.fg.add(this.sticker);
+    this._q = new THREE.Quaternion(); this._v = new THREE.Vector3(); this._m = new THREE.Matrix4();
+    this.qLying = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
+  }
+  resize(W, H) { this.blur.resize(W, H); this.text.resize(W, H); if (this.cap) this.cap.resize(W, H); }
+
+  // 漏勺转场要对齐的格子：俯视时每块牌子在 1920×1080 画面里的位置
+  ladleGrid() {
+    const d = CAM3A.pos.y - PT.d, th = Math.tan(THREE.MathUtils.degToRad(15));
+    const sy = 1080 / (2 * d * th), sx = 1920 / (2 * d * th * 16 / 9);
+    const [x1, z1] = slotXZ(1);
+    return new THREE.Vector4(960 + x1 * sx, 540 + (z1 - CAM3A.pos.z) * sy, PT.pw * sx, PT.ph * sy);
+  }
+
+  slotPose(Z) { const [x, z] = slotXZ(Z); return { pos: new THREE.Vector3(x, PT.d / 2, z), quat: this.qLying.clone(), scale: 1 }; }
+  // 镜头前的位置：offX 往右，offY 往上，dist 离镜头多远
+  frontPose(offX, scale = 2.0, offY = -0.15, dist = 9) {
+    const c = this.cam;
+    const pos = c.position.clone()
+      .add(new THREE.Vector3(0, 0, -1).applyQuaternion(c.quaternion).multiplyScalar(dist))
+      .add(new THREE.Vector3(1, 0, 0).applyQuaternion(c.quaternion).multiplyScalar(offX))
+      .add(new THREE.Vector3(0, 1, 0).applyQuaternion(c.quaternion).multiplyScalar(offY));
+    return { pos, quat: c.quaternion.clone(), scale };
+  }
+  hoverPose(Z, scale = 1.3) { const p = this.slotPose(Z); p.pos.y += 1.3; p.pos.z += 1.2; return { pos: p.pos, quat: this.cam.quaternion.clone(), scale }; }
+  // 在两个姿态之间走：中间抬高一点；spin=true 时顺便转一圈
+  setPose(m, A, B, e, { arc = 1.2, spin = false } = {}) {
+    m.position.lerpVectors(A.pos, B.pos, e); m.position.y += Math.sin(Math.PI * e) * arc;
+    m.quaternion.slerpQuaternions(A.quat, B.quat, e);
+    if (spin) m.quaternion.multiply(this._q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI * 2 * E.inOut(e)));
+    m.scale.setScalar(lerp(A.scale, B.scale, e));
+    m.updateMatrixWorld(true);
+  }
+  // 主角牌子换成大牌面（转到背面时换，看不出来）
+  useHeroFace(Z, on, opts) {
+    const m = this.tiles[Z], u = m.material.uniforms, hf = this.heroFace[Z];
+    if (!on) { u.map.value = this.tiles[2].material.uniforms.map.value; u.uCell.value.copy(m.userData.atlasCell); return; }
+    const h = HEROES[Z];
+    const key = JSON.stringify(opts || {});
+    if (hf.key !== key) {
+      hf.key = key; hf.ctx.setTransform(1, 0, 0, 1, 0, 0);
+      enamelFace(hf.ctx, 512, 614, { num: Z, sym: ELEMENTS[Z - 1], name: h.name, en: h.en, ...(opts || {}) });
+      hf.tex.needsUpdate = true;
+    }
+    u.map.value = hf.tex; u.uCell.value.set(0, 0, 1, 1);
+  }
+  // 贴纸贴在牌子右上角：返回那个角的世界矩阵
+  stickerAnchor(m, peel = 0) {
+    const local = new THREE.Matrix4().makeTranslation(0.2, 0.44, PT.d / 2 + 0.012)
+      .multiply(new THREE.Matrix4().makeRotationZ(-0.18))
+      .multiply(new THREE.Matrix4().makeRotationY(-peel * 1.9));
+    return new THREE.Matrix4().multiplyMatrices(m.matrixWorld, local);
+  }
+  placeSticker(M, { lift = 0, scale = 1, alpha = 1, shine = 0 } = {}) {
+    const st = this.sticker;
+    M.decompose(st.position, st.quaternion, st.scale);
+    st.position.add(new THREE.Vector3(0, 0, 1).applyQuaternion(st.quaternion).multiplyScalar(lift));
+    st.scale.multiplyScalar(scale);
+    st.material.uniforms.uAlpha.value = alpha; st.material.uniforms.uShine.value = shine;
+    st.visible = alpha > 0;
+  }
+
+  render(r, rt, b, t, amb, clock) {
+    const T = this.tiles;
+    // 镜头：第 1 拍从正上方转到斜着看
+    const c = b === 0 ? E.inOut(seg(t, 0, 1.4)) : 1;
+    this.cam.position.lerpVectors(CAM3A.pos, CAM3B.pos, c);
+    this.cam.quaternion.slerpQuaternions(CAM3A.quat, CAM3B.quat, c);
+    this.cam.updateMatrixWorld(true);
+
+    // 默认：全部躺在格子里、灰白
+    for (let Z = 1; Z <= 118; Z++) {
+      const m = T[Z], u = m.material.uniforms;
+      const p = this.slotPose(Z); m.position.copy(p.pos); m.quaternion.copy(p.quat); m.scale.setScalar(1); m.updateMatrixWorld(true);
+      u.uAge.value = 0; u.uGlow.value = 0; u.uCam.value.copy(this.cam.position);
+      this.shadows[Z].visible = true;
+      if (m.parent !== this.bg) this.bg.add(m);
+      if (HEROES[Z]) this.useHeroFace(Z, false);
+    }
+    const up = (Z, on = true) => { const m = T[Z]; if (on && m.parent !== this.fg) this.fg.add(m); this.shadows[Z].visible = !on; };
+    let bgBlur = 0, st = null;
+
+    // ---- 第 1 拍：Carbon 升起来，盖日期，贴“最强” ----
+    const cRise = b === 0 ? E.inOut(seg(t, 0.3, 1.5)) : 1;
+    const dateA = b === 0 ? seg(t, 1.6, 1.9) : 1;
+    if (b === 0) {
+      bgBlur = E.inOut(seg(t, 0.6, 1.5));
+      if (cRise > 0) {
+        up(6); this.setPose(T[6], this.slotPose(6), this.frontPose(0), cRise, { spin: true, arc: 2 });
+        this.useHeroFace(6, cRise > 0.5, { date: { text: '11.10', alpha: dateA } });
+        T[6].material.uniforms.uGlow.value = 1;
+      }
+      const sl = seg(t, 2.1, 2.45);
+      if (sl > 0) st = { M: this.stickerAnchor(T[6]), lift: 0.9 * (1 - E.outBack(sl)), scale: lerp(1.8, 1, E.out(sl)), alpha: seg(t, 2.1, 2.2), shine: seg(t, 2.45, 2.95) };
+    }
+    // ---- 第 2 拍：日期滚 8 格，Neon 升起接过贴纸，Carbon 老了沉回去 ----
+    if (b === 1) {
+      bgBlur = 1;
+      const roll = seg(t, 0.2, 1.8) * 8, tick = Math.min(7, Math.floor(roll)), f = roll >= 8 ? 1 : E.inOut(seg(roll - tick, 0.72, 1));
+      const dateOpt = roll >= 8 ? { date: { text: '11.18' } } : { date: { text: '' }, dateRoll: { from: 10 + tick, to: 11 + tick, f } };
+      const nRise = E.inOut(seg(t, 1.9, 2.9)), cSide = E.inOut(seg(t, 1.9, 2.7)), cBack = E.inOut(seg(t, 3.4, 4.4));
+      const cAge = seg(t, 3.0, 4.0);
+      // Carbon
+      const cFront = this.frontPose(0), cAside = this.frontPose(-2.7, 1.45, -0.3);
+      if (cBack < 1) {
+        up(6);
+        if (cBack > 0) this.setPose(T[6], cAside, this.slotPose(6), cBack, { arc: 0.6 });
+        else this.setPose(T[6], cFront, cAside, cSide, { arc: 0.2 });
+        this.useHeroFace(6, true, dateOpt);
+      } else this.useHeroFace(6, false);
+      T[6].material.uniforms.uGlow.value = 1; T[6].material.uniforms.uAge.value = cAge;
+      // Neon
+      if (nRise > 0) {
+        up(10); this.setPose(T[10], this.slotPose(10), this.frontPose(0.5), nRise, { spin: true, arc: 2 });
+        this.useHeroFace(10, nRise > 0.5, { date: { text: '11.18' } });
+        T[10].material.uniforms.uGlow.value = 1;
+      }
+      // 贴纸：在 Carbon 上 → 揭起 → 飞过去 → 贴到 Neon 上
+      const peel = seg(t, 2.6, 2.9), fly = seg(t, 2.9, 3.4), land = seg(t, 3.4, 3.6);
+      if (fly <= 0) st = { M: this.stickerAnchor(T[6], E.inOut(peel)), lift: 0.15 * peel };
+      else if (fly < 1) {
+        const A = this.stickerAnchor(T[6], 1), B = this.stickerAnchor(T[10]);
+        const pa = new THREE.Vector3(), qa = new THREE.Quaternion(), sa = new THREE.Vector3(), pb = new THREE.Vector3(), qb = new THREE.Quaternion(), sb = new THREE.Vector3();
+        A.decompose(pa, qa, sa); B.decompose(pb, qb, sb);
+        const e = E.inOut(fly);
+        const pos = pa.clone().lerp(pb, e).add(new THREE.Vector3(0, Math.sin(Math.PI * e) * 1.2, 0));
+        const q = qa.clone().slerp(qb, e).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI * 2 * e));
+        st = { M: new THREE.Matrix4().compose(pos, q, sa.clone().lerp(sb, e)), lift: 0.3 * Math.sin(Math.PI * e) };
+      } else st = { M: this.stickerAnchor(T[10]), lift: 0.3 * (1 - E.outBack(land)), shine: seg(t, 3.55, 4.0) };
+    }
+    // ---- 第 3 拍：氩、氢也升起来（它们更早，本来就老了），四块排成一排；剩下的一块接一块亮起来 ----
+    if (b === 2) {
+      bgBlur = lerp(1, 0.3, E.inOut(seg(t, 2.1, 2.6)));
+      const rise = E.inOut(seg(t, 0.2, 1.2)), line = E.inOut(seg(t, 1.2, 2.2));
+      const order = [18, 6, 1, 10], xs = [-2.85, -0.95, 0.95, 2.85];
+      for (const Z of [18, 6, 1]) {
+        up(Z); const u = T[Z].material.uniforms; u.uAge.value = 1; u.uGlow.value = 1;
+        const lin = this.frontPose(xs[order.indexOf(Z)], 1.4, 0.95);
+        const sp = this.slotPose(Z);
+        // 中途停的位置：从格子往最终位置走三分之一、抬高一点，正对镜头。这样全程都在画面里
+        const hov = { pos: sp.pos.clone().lerp(lin.pos, 0.35).add(new THREE.Vector3(0, 0.6, 0)), quat: this.cam.quaternion.clone(), scale: 1.2 };
+        if (line > 0) this.setPose(T[Z], hov, lin, line, { arc: 0.15 });
+        else this.setPose(T[Z], sp, hov, rise, { spin: true, arc: 0.3 });
+        this.useHeroFace(Z, line > 0 || rise > 0.5, Z === 6 ? { date: { text: '11.10' } } : null);
+      }
+      up(10); this.setPose(T[10], this.frontPose(0.5), this.frontPose(xs[3], 1.4, 0.95), line, { arc: 0.15 });
+      this.useHeroFace(10, true, { date: { text: '11.18' } }); T[10].material.uniforms.uGlow.value = 1;
+      st = { M: this.stickerAnchor(T[10]) };
+      let rank = 0;
+      for (let Z = 1; Z <= 118; Z++) {
+        if (HEROES[Z]) continue;
+        const t0 = 2.5 + rank * 0.011; rank++;
+        T[Z].material.uniforms.uGlow.value = E.out(seg(t, t0, t0 + 0.3));
+      }
+    }
+    if (st) this.placeSticker(st.M, st); else this.sticker.visible = false;
+    for (const Z of [1, 6, 10, 18]) T[Z].material.uniforms.uCam.value.copy(this.cam.position);
+
+    // 背景（桌面和没升起来的牌子）虚掉，升起来的牌子清楚
+    this.blur.run(r, rt, () => r.render(this.bg, this.cam), { amt: bgBlur, max: 7, flat: 1 });
+    r.setRenderTarget(rt); r.clearDepth(); r.render(this.fg, this.cam);
+
+    const beat = this.def.beats[b];
+    const a = Math.round(E.out(seg(t, b === 0 ? 1.4 : 0.1, b === 0 ? 2.0 : 0.7)) * 30) / 30;
+    // 暗角不随拍子变：只在尺寸变化时画一次；底部压暗和字画在一小块局部画布上，淡入淡出只改透明度、不重画
+    this.text.draw('vig', ctx => {
+      const g = ctx.createRadialGradient(960, 500, 560, 960, 540, 1250);
+      g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(0,0,0,0.55)');
+      ctx.fillStyle = g; ctx.fillRect(0, 0, LW, LH);
+    });
+    this.cap.draw(JSON.stringify([b]), ctx => {
+      // 字底下一层暗：从下往上淡出，给大字留出干净的位置
+      const lg = ctx.createLinearGradient(0, 740, 0, LH);
+      lg.addColorStop(0, 'rgba(0,0,0,0)'); lg.addColorStop(0.4, `rgba(4,5,8,${0.82 })`); lg.addColorStop(1, `rgba(4,5,8,${0.94 })`);
+      ctx.fillStyle = lg; ctx.fillRect(0, 740, LW, LH - 740);
+      drawCornerText(ctx, beat.main, beat.sub, 1);
+    });
+    this.cap.mesh.material.uniforms.uAlpha.value = a;
+    r.setRenderTarget(rt); r.render(this.ovScene, ORTHO);
+  }
+}
+
+
+/* =========================================================================
+   第 4 场：炖牛腩和涮吊龙 —— 锅沿外面一圈日历刻度盘
+   ========================================================================= */
+const MONTHS = 48;                                   // 月刻度：一圈 4 年，2023.1 在锅的正后方，俯视顺时针走
+const mTurn = (y, m, d = 1) => (((y - 2023) * 12 + (m - 1) + (d - 1) / 30) / MONTHS);
+const dTurn = d => ((((d - 18) / 30 + 0.5) % 1) + 1) % 1;   // 日刻度：一圈 11 月的 30 天，11.18 在锅的正前方（离镜头最近）
+const CLAY = new THREE.Vector3(-15, 0, 0);
+const DIALS = {
+  clay: { c: CLAY, r0: 4.95, r1: 6.3, top: 0.6, h: 0.45 },
+  cu: { c: new THREE.Vector3(0, 0, 0), r0: 6.85, r1: 8.35, top: 0.86, h: 0.5 },
+};
+const bandOf = (D, k) => k === 'A' ? [D.r0 + 0.5, D.r0 + 0.78] : [D.r0 + 0.12, D.r0 + 0.38];
+const onDial = (D, r, turn, dy = 0.02) => new THREE.Vector3(D.c.x + r * Math.sin(turn * Math.PI * 2), D.top + dy, D.c.z - r * Math.cos(turn * Math.PI * 2));
+const ARC_FS = `
+uniform float uT0, uT1, uT2, uAlpha, uGlow, uR0, uR1; uniform vec3 uCol; varying vec2 vUv; varying vec3 vP;
+void main(){
+  float a = atan(vP.x, vP.y) / 6.2831853; if (a < 0.0) a += 1.0;
+  float rel = fract(a - uT0 + 1.0);
+  float len = uT1 - uT0, dl = uT2 - uT0;
+  float solid = step(rel, len) * step(0.0001, len);
+  float dash = step(len, rel) * step(rel, dl) * step(0.45, fract(rel * 140.0));
+  float m = max(solid, dash * 0.75);
+  if (m <= 0.0) discard;
+  float r = length(vP.xy), t = clamp((r - uR0) / (uR1 - uR0), 0.0, 1.0);
+  float bevel = 0.72 + 0.4 * sin(t * 3.14159);
+  float head = exp(-pow((len - rel) * 90.0, 2.0)) * uGlow * solid;
+  vec3 col = uCol * bevel + head * vec3(1.0, 0.95, 0.8) * 0.9;
+  gl_FragColor = vec4(col, m * uAlpha);
+}`;
+const ARC_VS = `varying vec2 vUv; varying vec3 vP; void main(){ vUv = uv; vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
+const DIAL_FS = `uniform sampler2D mapA, mapB; uniform float uMix, uLight; varying vec2 vUv;
+void main(){ vec3 c = mix(texture2D(mapA, vUv).rgb, texture2D(mapB, vUv).rgb, uMix); gl_FragColor = vec4(c * uLight, 1.0); }`;
+const LABEL_FS = `uniform sampler2D map; uniform float uAlpha; varying vec2 vUv;
+void main(){ vec4 t = texture2D(map, vUv); gl_FragColor = vec4(t.rgb, t.a * uAlpha); }`;
+
+function dialCanvas(mode, r0, r1) {
+  const S = 2048, c = document.createElement('canvas'); c.width = c.height = S;
+  const x = c.getContext('2d'), k = S / 2 / r1, C = S / 2;
+  const P = (r, turn) => [C + r * k * Math.sin(turn * Math.PI * 2), C - r * k * Math.cos(turn * Math.PI * 2)];
+  const g = x.createRadialGradient(C, C, r0 * k, C, C, r1 * k);
+  g.addColorStop(0, '#2a1a10'); g.addColorStop(0.5, '#3b2517'); g.addColorStop(1, '#25170e');
+  x.fillStyle = g; x.beginPath(); x.arc(C, C, r1 * k, 0, Math.PI * 2); x.arc(C, C, r0 * k, 0, Math.PI * 2, true); x.fill();
+  x.globalAlpha = 0.18;
+  for (let i = 0; i < 260; i++) {
+    const r = r0 + (r1 - r0) * hash1(i * 3.1);
+    x.strokeStyle = hash1(i) > 0.5 ? '#6a4126' : '#120a05'; x.lineWidth = 1 + hash1(i * 7) * 2;
+    x.beginPath(); x.arc(C, C, r * k, hash1(i * 5) * 6.28, hash1(i * 5) * 6.28 + 0.6 + hash1(i * 9) * 2); x.stroke();
+  }
+  x.globalAlpha = 1;
+  for (const [r, w] of [[r1 - 0.03, 12], [r0 + 0.03, 9]]) { x.strokeStyle = '#c0914f'; x.lineWidth = w; x.beginPath(); x.arc(C, C, r * k, 0, Math.PI * 2); x.stroke(); }
+  x.fillStyle = x.strokeStyle = '#eadcbc'; x.textAlign = 'center'; x.textBaseline = 'middle';
+  const along = (txt, r, turn, font) => {
+    const [px, py] = P(r, turn), rot = turn * Math.PI * 2 + (turn > 0.25 && turn < 0.75 ? Math.PI : 0);
+    x.save(); x.translate(px, py); x.rotate(rot); x.font = font; x.fillText(txt, 0, 0); x.restore();
+  };
+  if (mode === 'month') {
+    for (let m = 0; m < MONTHS; m++) {
+      const turn = m / MONTHS, yr = m % 12 === 0;
+      const [ax, ay] = P(r1 - 0.08, turn), [bx, by] = P(yr ? r1 - 0.42 : r1 - 0.26, turn);
+      x.lineWidth = yr ? 7 : 3; x.beginPath(); x.moveTo(ax, ay); x.lineTo(bx, by); x.stroke();
+      if (yr) along(String(2023 + m / 12), r1 - 0.42, turn + 1.3 / MONTHS, 'bold 44px Arial');
+    }
+  } else {
+    for (let d = 1; d <= 30; d++) {
+      const turn = dTurn(d), key = [11, 16, 25].includes(d);
+      const [ax, ay] = P(r1 - 0.08, turn), [bx, by] = P(key ? r1 - 0.3 : r1 - 0.2, turn);
+      x.lineWidth = key ? 7 : 4; x.beginPath(); x.moveTo(ax, ay); x.lineTo(bx, by); x.stroke();
+      if (key || d % 5 === 0) { x.fillStyle = key ? '#ffd27a' : '#eadcbc'; along(`11.${d}`, r1 - 0.52, turn, `bold ${key ? 44 : 32}px Arial`); x.fillStyle = '#eadcbc'; }
+    }
+  }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.NoColorSpace; t.anisotropy = 8;
+  return t;
+}
+// 小标签：圆角色块 + 字，平躺在汤面或刻度盘上
+function chip(lines, { bg = 'rgba(18,12,8,0.82)', fg = '#fff3e0', dot = null, w = 2.6, h = 0.78, fs = 64 } = {}) {
+  const c = document.createElement('canvas'); c.width = Math.round(w * 200); c.height = Math.round(h * 200);
+  const x = c.getContext('2d');
+  x.fillStyle = bg; x.beginPath(); x.roundRect(4, 4, c.width - 8, c.height - 8, 30); x.fill();
+  let tx = 34;
+  if (dot) { x.fillStyle = dot; x.beginPath(); x.arc(52, c.height / 2, 20, 0, Math.PI * 2); x.fill(); tx = 92; }
+  x.fillStyle = fg; x.textBaseline = 'middle'; x.textAlign = 'left';
+  const L = [].concat(lines);
+  L.forEach((s, i) => { x.font = `${i ? 400 : 600} ${i ? fs * 0.62 : fs}px ${CN}`; x.fillText(s, tx, c.height / 2 + (i - (L.length - 1) / 2) * fs * 0.95); });
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.NoColorSpace; tex.anisotropy = 8;
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.ShaderMaterial({
+    uniforms: { map: { value: tex }, uAlpha: { value: 1 } }, vertexShader: BASIC_VS, fragmentShader: LABEL_FS, transparent: true, depthWrite: false,
+  }));
+  m.rotation.x = -Math.PI / 2; m.renderOrder = 20;
+  return m;
+}
+function stampMesh() {
+  const c = document.createElement('canvas'); c.width = c.height = 400;
+  const x = c.getContext('2d');
+  x.translate(200, 200); x.rotate(-0.22);
+  x.strokeStyle = x.fillStyle = '#d0261c'; x.lineWidth = 16; x.globalAlpha = 0.92;
+  x.beginPath(); x.roundRect(-160, -105, 320, 210, 18); x.stroke();
+  x.lineWidth = 5; x.beginPath(); x.roundRect(-140, -86, 280, 172, 10); x.stroke();
+  x.textAlign = 'center'; x.textBaseline = 'middle';
+  x.font = `bold 46px Arial`; x.fillText('API', 0, -38);
+  x.font = `900 78px ${CN}`; x.fillText('已退役', 0, 32);
+  // 印泥不均匀
+  x.globalCompositeOperation = 'destination-out';
+  for (let i = 0; i < 260; i++) { x.globalAlpha = 0.5 * hash1(i); x.beginPath(); x.arc((hash1(i * 3) - 0.5) * 340, (hash1(i * 7) - 0.5) * 220, 2 + hash1(i * 11) * 7, 0, 6.28); x.fill(); }
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.NoColorSpace;
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(2.4, 2.4), new THREE.ShaderMaterial({
+    uniforms: { map: { value: tex }, uAlpha: { value: 1 } }, vertexShader: BASIC_VS, fragmentShader: LABEL_FS, transparent: true, depthWrite: false,
+  }));
+  m.rotation.x = -Math.PI / 2; m.renderOrder = 22;
+  return m;
+}
+function flagMesh(lines, color) {
+  const c = document.createElement('canvas'); c.width = 560; c.height = 300;
+  const x = c.getContext('2d');
+  x.fillStyle = '#3a2a1c'; x.fillRect(20, 20, 12, 270);                              // 旗杆
+  x.beginPath(); x.arc(26, 286, 12, 0, 6.28); x.fill();
+  x.fillStyle = color; x.beginPath(); x.moveTo(32, 26); x.lineTo(540, 26); x.lineTo(500, 105); x.lineTo(540, 184); x.lineTo(32, 184); x.closePath(); x.fill();
+  x.fillStyle = '#2a1a08'; x.textBaseline = 'middle'; x.textAlign = 'left';
+  x.font = `900 58px ${CN}`; x.fillText(lines[0], 62, 78);
+  x.font = `600 40px ${CN}`; x.fillText(lines[1], 62, 140);
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.NoColorSpace; tex.anisotropy = 8;
+  const geo = new THREE.PlaneGeometry(2.8, 1.5); geo.translate(1.4 - 0.13, 0.75 - 0.07, 0);   // 轴心在旗杆脚下
+  const m = new THREE.Mesh(geo, new THREE.ShaderMaterial({
+    uniforms: { map: { value: tex }, uAlpha: { value: 1 } }, vertexShader: BASIC_VS, fragmentShader: LABEL_FS, transparent: true, depthWrite: false,
+  }));
+  m.rotation.x = -Math.PI / 2; m.renderOrder = 21;
+  return m;
+}
+
+const PLATE_FS = `uniform vec3 uKey, uCam; varying vec3 vW; varying vec3 vN;
+void main(){ vec3 N = normalize(vN), V = normalize(uCam - vW), L = normalize(uKey);
+  float d = max(dot(N, L), 0.0); float sp = pow(max(dot(N, normalize(L + V)), 0.0), 80.0);
+  vec3 col = vec3(0.93, 0.91, 0.86) * (0.45 + 0.6 * d) + sp * 0.5;
+  gl_FragColor = vec4(col, 1.0); }`;
+const LAMBERT_FS = `uniform vec3 uCol, uKey; uniform float uLight, uGrain; varying vec3 vW; varying vec3 vN;
+void main(){ vec3 N = normalize(gl_FrontFacing ? vN : -vN); float d = max(dot(N, normalize(uKey)), 0.0);
+  float g = 1.0 + uGrain * (fract(sin(dot(floor(vW * vec3(3.0, 40.0, 3.0)), vec3(12.9, 78.2, 37.7))) * 43758.5) - 0.5);
+  gl_FragColor = vec4(uCol * (0.35 + 0.75 * d) * g * uLight, 1.0); }`;
+const COLLAR_FS = `uniform vec3 uKey; uniform float uTop, uLight; varying vec3 vW; varying vec3 vN;
+void main(){ vec3 N = normalize(gl_FrontFacing ? vN : -vN); float d = max(dot(N, normalize(uKey)), 0.0) * 0.7 + 0.3;
+  float brass = smoothstep(0.09, 0.07, uTop - vW.y);
+  vec3 wood = vec3(0.17, 0.10, 0.06) * (0.85 + 0.3 * fract(sin(floor(vW.y * 60.0) * 7.1) * 43758.5));
+  vec3 col = mix(wood, vec3(0.75, 0.55, 0.3), brass) * d;
+  gl_FragColor = vec4(col * uLight, 1.0); }`;
+const CLAY_FS = `
+uniform vec3 uKey, uCam, uC; uniform float uLight; varying vec3 vW; varying vec3 vN;
+${NOISE_GLSL}
+void main(){
+  vec3 N = normalize(gl_FrontFacing ? vN : -vN), V = normalize(uCam - vW), L = normalize(uKey);
+  vec2 q = vW.xz - uC.xz;
+  float glazed = 1.0 - smoothstep(0.44, 0.52, vW.y);         // 口沿一圈不上釉，露出陶土
+  vec3 glaze = vec3(0.14, 0.08, 0.05) * (0.85 + 0.3 * fbm(vW.xy * 3.0));
+  vec3 terra = vec3(0.60, 0.37, 0.25) * (0.75 + 0.45 * fbm(vW.xz * 9.0));
+  vec3 base = mix(terra, glaze, glazed);
+  float diff = max(dot(N, L), 0.0);
+  vec3 R = reflect(-V, N);
+  float spec = pow(max(dot(R, L), 0.0), 60.0) * 1.3 * glazed;
+  vec3 env = mix(vec3(0.03), vec3(0.9, 0.7, 0.5), smoothstep(0.2, 1.0, R.y)) * 0.25 * glazed;
+  vec3 col = base * (0.25 + 0.75 * diff) + vec3(1.0, 0.9, 0.75) * spec + env;
+  if (dot(N, normalize(vec3(q.x, 0.0, q.y))) < -0.2) col *= 0.55;   // 锅里面暗一些
+  gl_FragColor = vec4(col * uLight, 1.0);
+}`;
+const STEW_FS = `
+uniform float uClock, uAge, uLight; uniform vec3 uCam, uKey, uC; varying vec3 vW; varying vec3 vN;
+${NOISE_GLSL}
+float bub(vec2 p){
+  vec2 g = p * 1.3; vec2 i = floor(g), f = fract(g);
+  float on = step(0.72, hash(i + 2.0));
+  float ph = fract(uClock * 0.22 + hash(i + 8.0));
+  float d = length(f - (vec2(hash(i), hash(i + 3.0)) * 0.5 + 0.25));
+  return on * exp(-pow(d / (0.1 + 0.18 * ph), 2.0) * 2.0) * 0.06 * sin(ph * 3.14159);
+}
+float H(vec2 p){ return bub(p); }
+vec2 worldGrad(vec2 p, float f){
+  vec2 dpx = dFdx(p), dpy = dFdy(p);
+  mat2 M = mat2(dpx.x, dpy.x, dpx.y, dpy.y);
+  float det = determinant(M);
+  return abs(det) < 1e-12 ? vec2(0.0) : inverse(M) * vec2(dFdx(f), dFdy(f));
+}
+void main(){
+  vec2 p = vW.xz - uC.xz; float e = 0.03, h = H(p);
+  float fz = (fbm(p * 0.8 + uClock * 0.05) - 0.5) * 0.05; vec2 g = worldGrad(p, fz);
+  vec3 N = normalize(vec3(-((H(p + vec2(e, 0.0)) - h) / e + g.x), 1.0, -((H(p + vec2(0.0, e)) - h) / e + g.y)));
+  vec3 V = normalize(uCam - vW), L = normalize(uKey);
+  vec3 base = mix(vec3(0.62, 0.40, 0.16), vec3(0.32, 0.11, 0.035), uAge);       // 汤从琥珀色炖成酱红色
+  float oil = smoothstep(0.6, 0.68, fbm(p * 1.7 + vec2(uClock * 0.02, 1.0)));     // 油花
+  base = mix(base, base * 1.25 + vec3(0.06, 0.025, 0.0), oil * (0.2 + 0.3 * uAge));
+  float diff = max(dot(N, L), 0.0);
+  float fres = 0.04 + 0.96 * pow(1.0 - max(dot(N, V), 0.0), 5.0);
+  float nh = max(dot(N, normalize(L + V)), 0.0);
+  float spec = pow(nh, 600.0) * (0.8 + 1.4 * uAge) * (0.4 + oil) + pow(nh, 60.0) * 0.05 * uAge;
+  vec3 env = mix(vec3(0.03, 0.02, 0.015), vec3(0.8, 0.55, 0.32), smoothstep(0.6, 1.0, reflect(-V, N).y) * 0.15);
+  float edge = smoothstep(3.6, 4.15, length(p));
+  vec3 col = base * (0.45 + 0.45 * diff) * (1.0 - 0.35 * edge) + env * fres + vec3(1.0, 0.88, 0.7) * spec;
+  gl_FragColor = vec4(col * uLight, 1.0);
+}`;
+const BRISKET_VS = `
+uniform float uSeed; varying vec3 vL; varying vec3 vN; varying vec3 vW;
+${NOISE_GLSL}
+void main(){
+  vec3 p = position;
+  p += normal * (fbm(p.xz * 1.3 + p.y + uSeed * 10.0) - 0.5) * 0.45;
+  p.y *= 1.0 + 0.35 * (fbm(p.xz * 0.9 + uSeed) - 0.5);
+  p.x *= 1.0 + 0.25 * (fbm(p.zy * 1.2 + uSeed * 3.0) - 0.5);
+  vL = position; vN = normalize(mat3(modelMatrix) * normal);
+  vec4 w = modelMatrix * vec4(p, 1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w;
+}`;
+const BRISKET_FS = `
+uniform float uAge, uSeed, uLight; uniform vec3 uKey, uCam; varying vec3 vL; varying vec3 vN; varying vec3 vW;
+${NOISE_GLSL}
+void main(){
+  // 肉丝的凹凸：沿着一个方向的细纹，加上炖烂后的坑洼
+  float fb = fbm(vec2(vL.x * 3.0 + uSeed, vL.y * 22.0 + vL.z * 6.0));
+  vec3 N = normalize(vN + 0.55 * vec3(fbm(vL.xy * 7.0 + uSeed) - 0.5, (fb - 0.5) * 1.4, fbm(vL.zy * 7.0 + uSeed) - 0.5));
+  vec3 V = normalize(uCam - vW), L = normalize(uKey);
+  // 牛腩：上面一层带筋膜的肥边，下面是一丝丝的瘦肉
+  float cap = smoothstep(0.34, 0.42, vL.y + (fbm(vL.xz * 3.0 + uSeed) - 0.5) * 0.2) * step(0.45, hash(vec2(uSeed, 1.0)));   // 只有一部分块带肥边
+  float tendon = smoothstep(0.68, 0.74, fbm(vL.xz * 2.5 + vec2(vL.y * 3.0, uSeed))) * 0.7;
+  float fat = max(cap, tendon * 0.8);
+  float fiber = fbm(vec2(vL.x * 14.0, vL.y * 3.0 + uSeed * 3.0));
+  vec3 lean = mix(vec3(0.42, 0.19, 0.11), vec3(0.27, 0.075, 0.03), uAge) * (0.55 + 0.75 * fiber) * (0.8 + 0.4 * fb);
+  vec3 fatc = mix(vec3(0.74, 0.56, 0.40), vec3(0.58, 0.30, 0.11), uAge);
+  float glaze = smoothstep(0.3, 0.7, fbm(vL.xz * 1.5 + uSeed * 2.0));          // 挂在表面的一层酱汁
+  lean = mix(lean, vec3(0.22, 0.05, 0.015), glaze * 0.5 * uAge);
+  vec3 base = mix(lean, fatc, fat);
+  float diff = max(dot(N, L), 0.0);
+  float spec = pow(max(dot(N, normalize(L + V)), 0.0), 140.0) * mix(0.1, 0.9, uAge) * (0.4 + glaze);     // 越炖越油亮：一点点亮斑，不是整片反光
+  float rim = pow(1.0 - max(dot(N, V), 0.0), 3.0) * 0.3;
+  vec3 col = base * (0.3 + 0.8 * diff) + vec3(1.0, 0.8, 0.55) * spec + base * rim;
+  gl_FragColor = vec4(col * uLight, 1.0);
+}`;
+
+/* 一双竹筷子：筷子尖在 tip，往 dir 方向伸出去（手那头） */
+function makeChopsticks(scene, key) {
+  const mat = new THREE.ShaderMaterial({ uniforms: { uCol: { value: new THREE.Color('#d2ad72') }, uKey: { value: key }, uLight: { value: 1 }, uGrain: { value: 0.12 } },
+    vertexShader: WORLD_VS, fragmentShader: LAMBERT_FS });
+  const geo = new THREE.CylinderGeometry(0.13, 0.06, 9, 14);       // 上面粗（手拿的一头），下面细（筷子尖）
+  const sticks = [new THREE.Mesh(geo, mat), new THREE.Mesh(geo, mat)];
+  sticks.forEach(m => { m.frustumCulled = false; scene.add(m); });
+  const up = new THREE.Vector3(0, 1, 0), tmp = new THREE.Vector3();
+  return {
+    set(tip, dir, open = 0.1, visible = true) {
+      const d = dir.clone().normalize();
+      const side = tmp.crossVectors(d, up).normalize().clone();
+      sticks.forEach((m, i) => {
+        const sgn = i ? 1 : -1;
+        const tipP = tip.clone().addScaledVector(side, sgn * open * 0.5);
+        const handP = tip.clone().addScaledVector(d, 9).addScaledVector(side, sgn * 0.2);
+        const ax = handP.clone().sub(tipP), len = ax.length();
+        m.position.copy(tipP).addScaledVector(ax, 0.5);
+        m.quaternion.setFromUnitVectors(up, ax.normalize());
+        m.scale.set(1, len / 9, 1); m.visible = visible;
+      });
+    },
+    hide() { sticks.forEach(m => m.visible = false); },
+  };
+}
+
+// 第 4 场的三个机位：都是斜着看，像第 2 场
+const camPose = (pos, look) => { const c = new THREE.PerspectiveCamera(30, 16 / 9, 0.1, 200); c.position.copy(pos); c.lookAt(look); return { pos: c.position.clone(), quat: c.quaternion.clone() }; };
+const CAM4 = {
+  clay: camPose(new THREE.Vector3(-12.4, 8.6, 16.5), new THREE.Vector3(-13.2, 0.0, -0.9)),
+  both: camPose(new THREE.Vector3(-6.6, 12.5, 28.0), new THREE.Vector3(-6.9, -0.9, -0.6)),
+  cu: camPose(new THREE.Vector3(1.2, 8.6, 18.5), new THREE.Vector3(0.6, -0.6, 0.9)),
+};
+const S4 = {
+  sonnet: { x: -2.9, z: -1.6, yaw: 0.35 }, opus: { x: 2.6, z: 0.6, yaw: -0.45 },
+  preview: { x: 1.4, z: 2.4, yaw: 0.25 }, official: { x: -1.9, z: 1.5, yaw: -0.3 },
+};
+
+class Scene4 {
+  constructor(def, world) {
+    this.def = def; this.world = world;
+    this.beats = def.beats.map((b, i) => ({ ...b, dur: [6.0, 6.4, 6.6][i] }));
+    this.cam = new THREE.PerspectiveCamera(30, 16 / 9, 0.1, 200);
+    const key = world.key;
+    const X = this.extra = new THREE.Scene();
+    this.atmoX = new THREE.Scene();
+    // ---- 砂锅 ----
+    const prof = [[0, -0.9], [3.3, -0.9], [3.8, -0.6], [4.05, 0.0], [4.15, 0.5], [4.3, 0.7], [4.6, 0.75], [4.8, 0.62], [4.65, 0.35],
+      [4.78, -0.2], [4.58, -0.8], [4.1, -1.15], [3.3, -1.2], [0, -1.2]].map(([x, y]) => new THREE.Vector2(x, y));
+    this.clayU = { uKey: { value: key }, uCam: { value: new THREE.Vector3() }, uC: { value: CLAY }, uLight: { value: 1 } };
+    const clay = new THREE.Mesh(new THREE.LatheGeometry(prof, 160), new THREE.ShaderMaterial({ uniforms: this.clayU, vertexShader: WORLD_VS, fragmentShader: CLAY_FS, side: THREE.DoubleSide }));
+    clay.position.copy(CLAY); X.add(clay);
+    this.stewU = { uClock: { value: 0 }, uAge: { value: 0 }, uLight: { value: 1 }, uCam: this.clayU.uCam, uKey: { value: key }, uC: { value: CLAY } };
+    const stew = new THREE.Mesh(new THREE.CircleGeometry(4.12, 120), new THREE.ShaderMaterial({ uniforms: this.stewU, vertexShader: WORLD_VS, fragmentShader: STEW_FS }));
+    stew.rotation.x = -Math.PI / 2; stew.position.set(CLAY.x, 0.28, CLAY.z); X.add(stew);
+    // 牛腩块：一半浸在汤里
+    this.brisket = [];
+    const bgeo = new RoundedBoxGeometry(1.5, 0.95, 1.15, 7, 0.38);
+    const spots = [[-1.6, -1.2], [0.3, -1.9], [1.9, -0.7], [-2.3, 0.6], [-0.4, 0.2], [1.5, 1.2], [-0.9, 2.1], [0.9, 2.6], [2.8, 0.9], [-2.6, -0.9]];
+    spots.forEach(([x, z], i) => {
+      const m = new THREE.Mesh(bgeo, new THREE.ShaderMaterial({
+        uniforms: { uAge: this.stewU.uAge, uSeed: { value: hash1(i + 70) * 5 }, uLight: { value: 1 }, uKey: { value: key }, uCam: this.clayU.uCam },
+        vertexShader: BRISKET_VS, fragmentShader: BRISKET_FS,
+      }));
+      m.position.set(CLAY.x + x, 0.3, CLAY.z + z);
+      m.rotation.set((hash1(i) - 0.5) * 0.5, hash1(i + 9) * 6.28, (hash1(i + 4) - 0.5) * 0.5);
+      m.scale.setScalar(0.85 + hash1(i + 2) * 0.35);
+      m.userData.y0 = 0.12 + hash1(i + 5) * 0.12;
+      this.brisket.push(m); X.add(m);
+    });
+    // 砂锅上的蒸汽
+    this.claySteam = [];
+    const sg = new THREE.PlaneGeometry(1, 1);
+    for (let i = 0; i < 14; i++) {
+      const m = new THREE.Mesh(sg, new THREE.ShaderMaterial({
+        uniforms: { uSeed: { value: hash1(i + 200) }, uTime: { value: 0 }, uAlpha: { value: 0 } }, vertexShader: BASIC_VS, fragmentShader: STEAM_FS,
+        transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+      }));
+      m.userData = { seed: hash1(i + 210), x: CLAY.x + ((i + 0.5) / 14 * 2 - 1) * 3.4, z: -2.5 + hash1(i + 220) * 4.5, speed: 0.08 + hash1(i + 230) * 0.06 };
+      m.renderOrder = 10; this.claySteam.push(m); this.atmoX.add(m);
+    }
+    // ---- 两圈有厚度的刻度盘 ----
+    this.dials = {};
+    for (const [name, D] of Object.entries(DIALS)) {
+      const g = new THREE.Group(); g.position.set(D.c.x, 0, D.c.z); X.add(g);
+      const topMat = new THREE.ShaderMaterial({
+        uniforms: { mapA: { value: dialCanvas('month', D.r0, D.r1) }, mapB: { value: name === 'cu' ? dialCanvas('day', D.r0, D.r1) : null }, uMix: { value: 0 }, uLight: { value: 1 } },
+        vertexShader: BASIC_VS, fragmentShader: DIAL_FS,
+      });
+      if (!topMat.uniforms.mapB.value) topMat.uniforms.mapB.value = topMat.uniforms.mapA.value;
+      const top = new THREE.Mesh(new THREE.RingGeometry(D.r0, D.r1, 256, 1), topMat);
+      top.rotation.x = -Math.PI / 2; top.position.y = D.top; g.add(top);
+      const sideMat = new THREE.ShaderMaterial({ uniforms: { uKey: { value: key }, uTop: { value: D.top }, uLight: { value: 1 } }, vertexShader: WORLD_VS, fragmentShader: COLLAR_FS, side: THREE.DoubleSide });
+      for (const r of [D.r1, D.r0]) {
+        const side = new THREE.Mesh(new THREE.CylinderGeometry(r, r, D.h, 200, 1, true), sideMat);
+        side.position.y = D.top - D.h / 2; g.add(side);
+      }
+      this.dials[name] = { D, g, topMat };
+    }
+    const arc = (dial, band, col) => {
+      const D = DIALS[dial], [r0, r1] = bandOf(D, band);
+      const m = new THREE.Mesh(new THREE.RingGeometry(r0, r1, 512, 1), new THREE.ShaderMaterial({
+        uniforms: { uT0: { value: 0 }, uT1: { value: 0 }, uT2: { value: 0 }, uAlpha: { value: 1 }, uGlow: { value: 1 }, uR0: { value: r0 }, uR1: { value: r1 }, uCol: { value: new THREE.Color(col) } },
+        vertexShader: ARC_VS, fragmentShader: ARC_FS, transparent: true, depthWrite: false,
+      }));
+      m.rotation.x = -Math.PI / 2; m.position.set(D.c.x, D.top + 0.012, D.c.z); m.renderOrder = 15;
+      X.add(m); return m;
+    };
+    this.arcs = {
+      gpt: arc('clay', 'A', '#ef8a2c'), sonnet: arc('cu', 'A', '#4d8fea'), opus: arc('cu', 'B', '#8fc0f5'),
+      qwen: arc('cu', 'A', '#f06a4a'), qwenF: arc('cu', 'B', '#5cc489'),
+    };
+    // ---- 标签：立着、正对镜头 ----
+    const add = m => { X.add(m); return m; };
+    this.lab = {
+      gpt: add(chip(['GPT-4 · 炖了三年半', '2023.3 → 2026.10.23'], { dot: '#ef8a2c', w: 4.6, h: 1.15 })),
+      sonnet: add(chip(['Sonnet 4.5', '2025.9 → 2026.11.30'], { dot: '#4d8fea', w: 3.7, h: 1.1 })),
+      opus: add(chip(['Opus 4.5', '2025.11 → 2027.1'], { dot: '#8fc0f5', w: 3.4, h: 1.1 })),
+      qwen: add(chip(['Qwen4-Max 预览版', '11.11 上线'], { dot: '#f06a4a', w: 4.3, h: 1.1 })),
+      qwenF: add(chip(['正式版', '11.16 发布'], { dot: '#5cc489', w: 2.8, h: 1.1 })),
+    };
+    this.stamp = add(stampMesh());
+    this.flagOpus = add(flagMesh(['弃用通知', '11.23 挂上'], '#f2c84b'));
+    this.flagQwen = add(flagMesh(['原定退役', '11.25'], '#f2c84b'));
+    this.chop = makeChopsticks(X, key);
+    this.text = new Surface();
+    this.cap = new Panel(0, 700, 1920, 380);
+    this.ovScene = new THREE.Scene(); this.ovScene.add(fullQuad(this.text.tex)); this.ovScene.add(this.cap.mesh);
+  }
+  resize(W, H) { this.text.resize(W, H); if (this.cap) this.cap.resize(W, H); }
+
+  setArc(m, t0, t1, { t2 = t1, alpha = 1, glow = 1 } = {}) {
+    const u = m.material.uniforms;
+    u.uT0.value = t0; u.uT1.value = t1; u.uT2.value = Math.max(t1, t2); u.uAlpha.value = alpha; u.uGlow.value = glow;
+    m.visible = alpha > 0.001 && (t1 > t0 || t2 > t0);
+  }
+  // 立着的牌子：正对镜头
+  stand(m, pos, { alpha = 1, scale = 1 } = {}) {
+    m.position.copy(pos); m.quaternion.copy(this.cam.quaternion); m.scale.setScalar(scale);
+    m.material.uniforms.uAlpha.value = alpha; m.visible = alpha > 0.001;
+  }
+  // 铜锅里的一片肉：从上面翻着落下，落下后跟着汤漂；返回当前位置
+  slice(i, land, t0, T, { cook = 0, y = 0.05, k = i } = {}) {
+    const w = this.world, f = seg(T, t0, t0 + S2_FALL);
+    if (f <= 0) return null;
+    const L = T - t0 - S2_FALL;
+    let pos;
+    if (L <= 0) { pos = { x: land.x, z: land.z, y: lerp(6.5, 0.05, E.in2(f)) }; w.placeOnSoup(i, { ...pos, yaw: land.yaw + (1 - f) * 0.8, flip: (1 - E.out(f)) * Math.PI * 1.2 }); }
+    else { const fp = floatPose(land, L, k); pos = { x: fp.x, z: fp.z, y: y - 0.12 * Math.exp(-L * 5) * Math.sin(L * 12) * SLICE_SCALE }; w.placeOnSoup(i, { ...pos, yaw: fp.yaw }); }
+    w.setMeat(i, { cook, time: T + i * 2.3, wave: 0.85 * (1 - seg(-y, 0, 0.5) * 0.6) });
+    return pos;
+  }
+
+  render(r, rt, b, t, amb, clock) {
+    const w = this.world, d1 = this.beats[0].dur, d2 = this.beats[1].dur;
+    const T = [0, d1, d1 + d2][b] + t;            // 场内连续时间
+    // ---- 镜头 ----
+    let A = CAM4.clay, B = CAM4.clay, e = 0;
+    if (b === 1) { A = CAM4.clay; B = CAM4.both; e = E.inOut(seg(t, 0, 1.5)); }
+    if (b === 2) { A = CAM4.both; B = CAM4.cu; e = E.inOut(seg(t, 0, 1.4)); }
+    this.cam.position.lerpVectors(A.pos, B.pos, e);
+    this.cam.quaternion.slerpQuaternions(A.quat, B.quat, e);
+    const O = this.outro || 0;
+    if (O > 0) {
+      const ce = E.inOut(seg(O, 0.05, 0.95));
+      this.cam.position.lerpVectors(CAM4.cu.pos, CAM5.pos, ce);
+      this.cam.quaternion.slerpQuaternions(CAM4.cu.quat, CAM5.quat, ce);
+    }
+    this.cam.updateMatrixWorld(true);
+
+    Object.values(this.arcs).forEach(m => m.visible = false);
+    Object.values(this.lab).forEach(m => m.visible = false);
+    this.stamp.visible = this.flagOpus.visible = this.flagQwen.visible = false;
+    this.chop.hide();
+
+    const G0 = mTurn(2023, 3), G1 = mTurn(2026, 10, 23);
+    const S0 = mTurn(2025, 9, 29), S1 = mTurn(2026, 11, 30);
+    const O0 = mTurn(2025, 11, 24), O1 = mTurn(2026, 11, 23), O2 = 1.0;
+
+    // ---- 左边砂锅：第 1 拍里炖，之后一直是老汤 ----
+    const age = b === 0 ? E.inOut(seg(t, 0.6, 4.2)) : 1;
+    this.stewU.uAge.value = 0.15 + 0.85 * age; this.stewU.uClock.value = clock; this.clayU.uCam.value.copy(this.cam.position);
+    this.brisket.forEach((m, i) => { m.position.y = m.userData.y0 + Math.sin(clock * 0.7 + i * 1.7) * 0.025; });
+    this.claySteam.forEach(m => {
+      const { seed, x, z, speed } = m.userData, life = (clock * speed + seed) % 1;
+      m.position.set(x + Math.sin(clock * 0.4 + seed * 6) * 0.4, 0.6 + life * 5.5, z);
+      const sz = 1.3 + life * 3.2; m.scale.set(sz * 0.8, sz * 1.3, 1); m.quaternion.copy(this.cam.quaternion);
+      m.material.uniforms.uTime.value = clock; m.material.uniforms.uAlpha.value = seg(life, 0, 0.15) * Math.pow(1 - life, 1.3) * (0.25 + 0.4 * age);
+    });
+    const gArc = b === 0 ? E.inOut(seg(t, 0.6, 4.2)) : 1;
+    this.setArc(this.arcs.gpt, G0, lerp(G0, G1, gArc), { glow: b === 0 ? 1 - seg(t, 4.2, 4.6) : 0, alpha: b === 2 ? 1 - 0.5 * seg(t, 0, 1) : 1 });
+    this.stand(this.lab.gpt, new THREE.Vector3(CLAY.x - 1.2, 2.4, CLAY.z - 3.6), { alpha: b === 0 ? seg(t, 0.4, 0.8) : 1, scale: 1.05 });
+    const stp = b === 0 ? seg(t, 4.4, 4.65) : 1;
+    if (stp > 0) this.stand(this.stamp, new THREE.Vector3(CLAY.x + 2.6, 2.4, CLAY.z - 3.4), { alpha: b === 0 ? seg(t, 4.4, 4.48) : 1, scale: lerp(2.0, 1.05, E.out(stp)) });
+
+    // ---- 右边铜锅：涮吊龙 ----
+    const show = [], rips = [];
+    const dCu = this.dials.cu, dayMix = b === 2 ? E.inOut(seg(t, 0, 0.9)) : 0;
+    dCu.topMat.uniforms.uMix.value = dayMix;
+    if (b >= 1) {
+      const t0s = d1 + 0.9, t0o = d1 + 3.0;
+      const old = b === 2 ? seg(t, 0, 1.2) : 0;          // 第 3 拍：前面两片都老了、沉下去
+      const ps = this.slice(1, S4.sonnet, t0s, T, { cook: 0.35 * seg(T, t0s + 0.4, t0s + 2) + 0.65 * old, y: 0.05 - 0.55 * old });
+      if (ps) { show.push(1); rips.push([S4.sonnet.x, S4.sonnet.z, t0s + S2_FALL, 0.08]); }
+      const po = this.slice(2, S4.opus, t0o, T, { cook: 0.3 * seg(T, t0o + 0.4, t0o + 2) + 0.7 * old, y: 0.05 - 0.55 * old });
+      if (po) { show.push(2); rips.push([S4.opus.x, S4.opus.z, t0o + S2_FALL, 0.08]); }
+      const fade = 1 - (b === 2 ? seg(t, 0, 0.8) : 0);
+      const s1 = b === 1 ? E.inOut(seg(t, 1.4, 3.0)) : 1, o1 = b === 1 ? E.inOut(seg(t, 3.5, 5.0)) : 1, od = b === 1 ? E.inOut(seg(t, 5.2, 5.9)) : 1;
+      if (s1 > 0 && fade > 0) this.setArc(this.arcs.sonnet, S0, lerp(S0, S1, s1), { glow: b === 1 ? 1 - seg(t, 3.0, 3.4) : 0, alpha: fade });
+      if (o1 > 0 && fade > 0) this.setArc(this.arcs.opus, O0, lerp(O0, O1, o1), { t2: lerp(O1, O2, od), glow: b === 1 ? 1 - seg(t, 5.0, 5.3) : 0, alpha: fade });
+      if (ps && fade > 0) this.stand(this.lab.sonnet, new THREE.Vector3(ps.x - 0.8, 1.7, ps.z - 0.2), { alpha: (b === 1 ? seg(t, 1.4, 1.8) : 1) * fade });
+      if (po && fade > 0) this.stand(this.lab.opus, new THREE.Vector3(po.x + 0.8, 1.7, po.z - 0.2), { alpha: (b === 1 ? seg(t, 3.5, 3.9) : 1) * fade });
+      const fl = b === 1 ? seg(t, 5.0, 5.3) : 1;
+      if (fl > 0 && fade > 0) this.stand(this.flagOpus, onDial(dCu.D, bandOf(dCu.D, 'B')[1], O1), { alpha: fade, scale: lerp(0.2, 1.1, E.outBack(fl)) });
+    }
+    if (b === 2) {
+      const Q0 = dTurn(11), D = 1 / 30;
+      const fq = seg(t, 1.0, 1.3);
+      if (fq > 0) this.stand(this.flagQwen, onDial(dCu.D, bandOf(dCu.D, 'A')[1], dTurn(25)), { alpha: seg(t, 1.0, 1.1), scale: lerp(0.2, 1.1, E.outBack(fq)) });
+      // 预览版下锅，一天一格往前走
+      const tp = d1 + d2 + 1.3, grab = 3.9;
+      const steps = seg(t, 1.9, 3.4) * 5, k = Math.min(4, Math.floor(steps));
+      const prog = steps >= 5 ? 5 : k + E.inOut(seg(steps - k, 0.55, 1));
+      const snap = seg(t, grab, grab + 0.3);
+      if (t >= 1.9) {
+        this.setArc(this.arcs.qwen, Q0, Q0 + prog * D - 0.22 * D * E.out(snap), { alpha: 1 - 0.25 * snap, glow: 1 - snap });
+        this.arcs.qwen.material.uniforms.uCol.value.set('#f06a4a').lerp(new THREE.Color('#b8a898'), snap);
+      }
+      // 筷子：伸进来、夹住、提走
+      const hand = new THREE.Vector3(0.55, 0.75, 0.38);
+      let pv = null;
+      if (t < grab) {
+        pv = this.slice(3, S4.preview, tp, T);
+        if (pv) { show.push(3); rips.push([S4.preview.x, S4.preview.z, tp + S2_FALL, 0.08]); }
+        const come = E.inOut(seg(t, 3.15, grab));
+        if (come > 0 && pv) {
+          const target = new THREE.Vector3(pv.x, 0.12, pv.z);
+          this.chop.set(target.clone().addScaledVector(hand, 12 * (1 - come)), hand, 0.55 - 0.3 * seg(t, grab - 0.15, grab));
+        }
+      } else {
+        const g = this.slice(3, S4.preview, tp, d1 + d2 + grab);   // 夹住那一刻的位置
+        const lift = E.in2(seg(t, grab + 0.1, grab + 1.0));
+        const tip = new THREE.Vector3(g.x, 0.12, g.z).addScaledVector(new THREE.Vector3(0, 1, 0), 2.2 * E.out(seg(t, grab, grab + 0.4))).addScaledVector(hand, 13 * lift);
+        this.chop.set(tip, hand, 0.32);
+        this.world.placeOnSoup(3, { x: tip.x, z: tip.z, y: tip.y - 0.1, yaw: S4.preview.yaw, flip: -1.15 * seg(t, grab, grab + 0.35) });
+        const u = this.world.slices[3].material.uniforms; u.uBend.value = 0.9; u.uWave.value = 0.4;
+        show.push(3);
+        if (lift < 1) pv = g;
+      }
+      if (t >= 1.3 && (t < grab + 0.2)) this.stand(this.lab.qwen, new THREE.Vector3((pv || S4.preview).x + 0.4, 2.5, (pv || S4.preview).z - 0.3), { alpha: seg(t, 1.5, 1.8) * (1 - seg(t, grab - 0.1, grab + 0.2)) });
+      // 正式版接着下锅
+      const to = d1 + d2 + 4.3;
+      const pf = this.slice(4, S4.official, to, T);
+      if (pf) {
+        show.push(4); rips.push([S4.official.x, S4.official.z, to + S2_FALL, 0.08]);
+        const f2 = E.inOut(seg(t, 4.75, 5.9));
+        this.setArc(this.arcs.qwenF, dTurn(16), dTurn(16) + f2 * 3.5 * D, { glow: 1 });
+        this.stand(this.lab.qwenF, new THREE.Vector3(pf.x - 0.3, 2.5, pf.z - 0.3), { alpha: seg(t, 4.7, 5.0) });
+      }
+    }
+
+    // ---- outro ----
+    const cuG = this.dials.cu.g, D = DIALS.cu;
+    let envL = 1;
+    if (O > 0) {
+      const fade = 1 - seg(O, 0, 0.3);
+      envL = 1 - seg(O, 0.15, 0.6);
+      [...Object.values(this.lab), ...Object.values(this.arcs), this.stamp, this.flagOpus, this.flagQwen].forEach(m => { m.material.uniforms.uAlpha.value *= fade; if (fade <= 0) m.visible = false; });
+      if (O > 0.25) this.chop.hide();
+      const lift = E.inOut(seg(O, 0.05, 0.42)), settle = E.inOut(seg(O, 0.45, 0.9));
+      const sc = lerp(1, TT.R / D.r1, settle);
+      cuG.scale.setScalar(sc);
+      cuG.position.y = lerp(1.8 * lift, TT.top - D.top * sc, settle);
+      cuG.rotation.y = -(0.5 * O * O + 1.4 * O * O * O) * Math.PI * 2;     // 越转越快
+    } else { cuG.scale.setScalar(1); cuG.position.y = 0; cuG.rotation.y = 0; }
+    this.extra.traverse(o => {
+      const u = o.material && o.material.uniforms;
+      if (!u || !u.uLight) return;
+      let inCu = false; for (let q = o; q; q = q.parent) if (q === cuG) inCu = true;
+      u.uLight.value = inCu ? 1 : envL;
+    });
+    w.apply({ cam: this.cam, show: true, light: envL, time: T, clock, steam: 0.9 * envL, rips: rips.filter(q => q[2] <= T).sort((p, q) => p[2] - q[2]), slices: O > 0.3 ? [] : show, age: 0, fore: (b === 2 ? 0.7 : 0.4) * envL });
+    w.renderWith(r, rt, this.cam, { blur: 1, max: 4, band: [0.66, 1.0], extra: this.extra, extraAtmo: this.atmoX });
+
+    const beat = this.def.beats[b];
+    const a = Math.round(E.out(seg(t, 0.2, 0.8)) * 30) / 30;
+    // 暗角不随拍子变：只在尺寸变化时画一次；底部压暗和字画在一小块局部画布上，淡入淡出只改透明度、不重画
+    this.text.draw('vig', ctx => {
+      const g = ctx.createRadialGradient(960, 500, 560, 960, 540, 1300);
+      g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(0,0,0,0.5)');
+      ctx.fillStyle = g; ctx.fillRect(0, 0, LW, LH);
+    });
+    this.cap.draw(JSON.stringify([b]), ctx => {
+      const lg = ctx.createLinearGradient(0, 760, 0, LH);
+      lg.addColorStop(0, 'rgba(0,0,0,0)'); lg.addColorStop(0.4, `rgba(6,4,2,${0.72 })`); lg.addColorStop(1, `rgba(6,4,2,${0.9 })`);
+      ctx.fillStyle = lg; ctx.fillRect(0, 760, LW, LH - 760);
+      drawCornerText(ctx, beat.main, beat.sub, 1);
+    });
+    this.cap.mesh.material.uniforms.uAlpha.value = a;
+    r.setRenderTarget(rt); r.render(this.ovScene, ORTHO);
+  }
+}
+
+
+/* =========================================================================
+   第 5 场：学不动就别学 —— 木头回转转盘，一圈 12 片肉，转盘就是钟
+   ========================================================================= */
+const TT = { R: 6.0, top: 0.42, ring: 4.55, n: 12, sc: 0.112 };
+const CAM5 = camPose(new THREE.Vector3(0.6, 11.0, 17.5), new THREE.Vector3(0.4, -0.3, 2.2));
+const SPIN_IN = 0.75;                     // 第 5 场开头：接住上一场转快了的刻度盘，慢慢停下
+const WOOD_FS = `
+uniform sampler2D map; uniform vec3 uKey; varying vec2 vUv;
+void main(){ vec3 c = texture2D(map, vUv).rgb; gl_FragColor = vec4(c * (0.55 + 0.5 * max(normalize(uKey).y, 0.0)), 1.0); }`;
+const TABLE5_FS = `
+varying vec3 vW; varying vec3 vN;
+${NOISE_GLSL}
+void main(){
+  vec2 p = vW.xz;
+  float g = fbm(vec2(p.x * 0.15, p.y * 1.8));
+  vec3 col = mix(vec3(0.10, 0.05, 0.03), vec3(0.22, 0.12, 0.06), g) * (0.85 + 0.15 * sin((p.y + g * 4.0) * 10.0));
+  float pool = 0.12 + 1.1 * exp(-dot(p - vec2(0.0, 1.0), p - vec2(0.0, 1.0)) / 90.0);
+  gl_FragColor = vec4(col * pool, 1.0);
+}`;
+function turntableCanvas() {
+  const S = 2048, c = document.createElement('canvas'); c.width = c.height = S;
+  const x = c.getContext('2d'), k = S / 2 / TT.R, C = S / 2;
+  const g = x.createRadialGradient(C, C, 0, C, C, TT.R * k);
+  g.addColorStop(0, '#6b4126'); g.addColorStop(0.7, '#5a361f'); g.addColorStop(1, '#3a2213');
+  x.fillStyle = g; x.beginPath(); x.arc(C, C, TT.R * k, 0, Math.PI * 2); x.fill();
+  x.globalAlpha = 0.25;                                     // 年轮一样的木纹
+  for (let i = 0; i < 70; i++) { x.strokeStyle = i % 2 ? '#2b170b' : '#8a5a36'; x.lineWidth = 2 + hash1(i) * 4; x.beginPath(); x.arc(C + 6, C - 4, (0.2 + i / 70 * 0.98) * TT.R * k, 0, Math.PI * 2); x.stroke(); }
+  x.globalAlpha = 1;
+  x.strokeStyle = '#c0914f'; x.lineWidth = 14; x.beginPath(); x.arc(C, C, (TT.R - 0.06) * k, 0, Math.PI * 2); x.stroke();
+  for (let i = 0; i < 60; i++) {                            // 钟面刻度：60 小格，12 个大格
+    const a = i / 60 * Math.PI * 2, big = i % 5 === 0, r0 = (TT.R - (big ? 0.55 : 0.32)) * k, r1 = (TT.R - 0.14) * k;
+    x.strokeStyle = big ? '#e8c98a' : 'rgba(232,201,138,0.6)'; x.lineWidth = big ? 12 : 5;
+    x.beginPath(); x.moveTo(C + Math.sin(a) * r0, C - Math.cos(a) * r0); x.lineTo(C + Math.sin(a) * r1, C - Math.cos(a) * r1); x.stroke();
+  }
+  // 中间的轴和一圈碟子托
+  x.fillStyle = '#2a170c'; x.beginPath(); x.arc(C, C, 1.4 * k, 0, Math.PI * 2); x.fill();
+  x.strokeStyle = '#c0914f'; x.lineWidth = 10; x.beginPath(); x.arc(C, C, 1.4 * k, 0, Math.PI * 2); x.stroke();
+  x.fillStyle = '#c0914f'; x.beginPath(); x.arc(C, C, 0.35 * k, 0, Math.PI * 2); x.fill();
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.NoColorSpace; t.anisotropy = 8;
+  return t;
+}
+
+class Scene5 {
+  constructor(def) {
+    this.def = def;
+    this.beats = def.beats.map((b, i) => ({ ...b, dur: [5.0 + SPIN_IN, 6.0][i] }));
+    this.cam = new THREE.PerspectiveCamera(30, 16 / 9, 0.1, 200);
+    this.cam.position.copy(CAM5.pos); this.cam.quaternion.copy(CAM5.quat); this.cam.updateMatrixWorld(true);
+    this.key = new THREE.Vector3(-0.35, 1.0, -0.4).normalize();
+    const X = this.scene = new THREE.Scene();
+    const table = new THREE.Mesh(new THREE.PlaneGeometry(90, 90), new THREE.ShaderMaterial({ vertexShader: WORLD_VS, fragmentShader: TABLE5_FS }));
+    table.rotation.x = -Math.PI / 2; X.add(table);
+    // 转盘：一个木头圆盘（有厚度），顶上贴钟面
+    this.disk = new THREE.Group(); X.add(this.disk);
+    const side = new THREE.Mesh(new THREE.CylinderGeometry(TT.R, TT.R * 0.97, TT.top, 160, 1, true),
+      new THREE.ShaderMaterial({ uniforms: { uKey: { value: this.key }, uTop: { value: TT.top }, uLight: { value: 1 } }, vertexShader: WORLD_VS, fragmentShader: COLLAR_FS, side: THREE.DoubleSide }));
+    side.position.y = TT.top / 2; this.disk.add(side);
+    const face = new THREE.Mesh(new THREE.CircleGeometry(TT.R, 160), new THREE.ShaderMaterial({ uniforms: { map: { value: turntableCanvas() }, uKey: { value: this.key } }, vertexShader: BASIC_VS, fragmentShader: WOOD_FS }));
+    face.rotation.x = -Math.PI / 2; face.position.y = TT.top; this.disk.add(face);
+    // “现在”的指针：固定在转盘正前方的铜三角
+    const ptr = new THREE.Mesh(new THREE.ConeGeometry(0.32, 0.9, 3), new THREE.ShaderMaterial({ uniforms: { uCol: { value: new THREE.Color('#d6a75a') }, uKey: { value: this.key }, uLight: { value: 1 }, uGrain: { value: 0 } }, vertexShader: WORLD_VS, fragmentShader: LAMBERT_FS }));
+    ptr.rotation.x = -Math.PI / 2; ptr.position.set(0, TT.top + 0.12, TT.R + 0.55); X.add(ptr);
+    // 筷子架
+    const rest = new THREE.Mesh(new RoundedBoxGeometry(0.5, 0.32, 1.1, 3, 0.12), new THREE.ShaderMaterial({ uniforms: { uCol: { value: new THREE.Color('#e8e2d6') }, uKey: { value: this.key }, uLight: { value: 1 }, uGrain: { value: 0 } }, vertexShader: WORLD_VS, fragmentShader: LAMBERT_FS }));
+    rest.position.set(6.6, 0.16, 4.6); X.add(rest); this.rest = rest;
+    // 每片肉底下一个白瓷小碟（蓝边）
+    const plateMat = new THREE.ShaderMaterial({ uniforms: { uKey: { value: this.key }, uCam: { value: this.cam.position } }, vertexShader: WORLD_VS, fragmentShader: PLATE_FS });
+    const plateGeo = new RoundedBoxGeometry(2.08, 0.1, 1.32, 3, 0.05);
+    this.plates = [];
+    for (let k = 0; k < TT.n; k++) { const pm = new THREE.Mesh(plateGeo, plateMat); X.add(pm); this.plates.push(pm); }
+    // 被夹起来的那片肉在下面的影子
+    this.shadow = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 1.7), new THREE.ShaderMaterial({ uniforms: { uOp: { value: 0.5 } }, vertexShader: BASIC_VS, fragmentShader: SHADOW_FS, transparent: true, depthWrite: false }));
+    this.shadow.renderOrder = 30; X.add(this.shadow);
+    this.restTop = new THREE.Vector3(6.6, 0.36, 4.6);
+    // 肉片：和火锅里的是同一种肉
+    this.group = new THREE.Group(); this.group.rotation.x = -Math.PI / 2; X.add(this.group);
+    const blank = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1); blank.needsUpdate = true;
+    this.slices = [];
+    for (let i = 0; i < 13; i++) {
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(16, 9, 64, 36), new THREE.ShaderMaterial({
+        uniforms: {
+          map: { value: blank }, uLift: { value: 0 }, uSoft: { value: 0 }, uTime: { value: 0 }, uCook: { value: 0 },
+          uMarble: { value: 1 }, uEdge: { value: 1 }, uShade: { value: 1 }, uSeed: { value: hash1(i * 17 + 3) * 10 }, uDim: { value: 1 },
+          uWave: { value: 0 }, uBend: { value: 0 }, uCurl: { value: 0.12 }, uPhase: { value: hash1(i) * 6.28 }, uL: { value: new THREE.Vector3() },
+        },
+        vertexShader: SLICE_VS, fragmentShader: SLICE_FS, side: THREE.DoubleSide,
+      }));
+      m.frustumCulled = false; this.slices.push(m); this.group.add(m);
+    }
+    this.newest = chip(['最新'], { bg: 'rgba(200,30,24,0.92)', fg: '#fff', w: 1.18, h: 0.7, fs: 72 });
+    X.add(this.newest);
+    this.chop = makeChopsticks(X, this.key);
+    this.text = new Surface();
+    this.cap = new Panel(0, 700, 1920, 380);
+    this.ovScene = new THREE.Scene(); this.ovScene.add(fullQuad(this.text.tex)); this.ovScene.add(this.cap.mesh);
+  }
+  resize(W, H) { this.text.resize(W, H); if (this.cap) this.cap.resize(W, H); (this.blurPass = this.blurPass || new BlurPass()).resize(W, H); }
+  // 放一片肉：世界坐标 (x, y, z)，yaw 绕竖轴，tilt 让它斜着挂起来
+  put(i, x, y, z, yaw, { cook = 0, scale = TT.sc, tilt = 0, bend = 0, vis = true } = {}) {
+    const m = this.slices[i], u = m.material.uniforms;
+    m.visible = vis && scale > 0.001;
+    m.position.set(x, -z, y); m.rotation.set(tilt, 0, yaw); m.scale.setScalar(scale);
+    u.uCook.value = cook; u.uBend.value = bend;
+  }
+  slot(rot, k) { const a = rot + k / TT.n; return { a, x: TT.ring * Math.sin(a * Math.PI * 2), z: -TT.ring * Math.cos(a * Math.PI * 2) }; }
+  plate(k, s, sc = 1) { const m = this.plates[k]; m.position.set(s.x, TT.top + 0.05, s.z); m.rotation.set(0, -s.a * Math.PI * 2, 0); m.scale.setScalar(sc); m.visible = sc > 0.001; }
+  shadowAt(x, z, h, yaw) {
+    const over = Math.hypot(x, z) < TT.R;
+    this.shadow.visible = true;
+    this.shadow.position.set(x + 0.25 * h, (over ? TT.top + 0.105 : 0.012), z + 0.35 * h);
+    this.shadow.rotation.set(-Math.PI / 2, 0, yaw);
+    this.shadow.scale.setScalar(0.85 + 0.3 * h);
+    this.shadow.material.uniforms.uOp.value = 0.95 / (1 + 0.5 * h);
+  }
+
+  render(r, rt, b, t, amb, clock) {
+    const lv = this.key.clone().transformDirection(this.cam.matrixWorldInverse);
+    this.slices.forEach(m => { m.material.uniforms.uL.value.copy(lv); m.material.uniforms.uTime.value = clock; m.visible = false; });
+    this.newest.visible = false; this.chop.hide(); this.shadow.visible = false; this.rest.visible = true;
+    let rot = 0;                                    // 转盘转了多少圈
+    if (b === 0) {
+      const t0 = t; t = t - SPIN_IN;
+      rot = 0.45 * (1 - Math.pow(1 - seg(t0, 0, SPIN_IN), 3)) - 0.45;   // 接住旋转，慢慢停下
+      // 走一格（1/12 圈），这一格里十片肉一片接一片老掉；再走一格，剩下的也老了；然后补上新的
+      const tick = k => E.outBack(seg(t, k, k + 0.3)) / TT.n;
+      rot += tick(0.4) + tick(2.4);
+      for (let k = 0; k < TT.n; k++) {
+        const s = this.slot(rot, k);
+        const order = (k + 6) % TT.n;               // 从正前方那片开始老
+        const t0 = order < 10 ? 0.7 + order * 0.1 : 2.75 + (order - 10) * 0.12;
+        const cook = E.inOut(seg(t, t0, t0 + 0.25));
+        const swap = 3.4 + k * 0.06;                 // 换上新肉：老的缩没，新的长出来
+        const out = seg(t, swap, swap + 0.18), inn = E.outBack(seg(t, swap + 0.18, swap + 0.45));
+        const isNew = t >= swap + 0.18;
+        this.put(k, s.x, TT.top + 0.13, s.z, -s.a * Math.PI * 2, { cook: isNew ? 0 : cook, scale: TT.sc * (isNew ? inn : 1 - out) });
+        this.plate(k, s);
+      }
+    } else {
+      // 第 2 拍：转盘一直转；筷子伸过去夹，夹起来的是一片老的；放下、搁筷子；最新那片停在筷子前面
+      const w = 0.07;                                // 每秒转多少圈
+      const rotAt = tt => tt * w;
+      const front = 0.5;                             // 正前方
+      const grabT = 1.6;
+      const gSlot = ((Math.round((front - rotAt(grabT)) * TT.n) % TT.n) + TT.n) % TT.n;
+      const nSlot = (gSlot + 5) % TT.n;               // “最新”那片
+      const r1 = rotAt(3.4);
+      let target = front - nSlot / TT.n; while (target < r1 + 0.08) target += 1;
+      rot = t < 3.4 ? rotAt(t) : lerp(r1, target, 1 - Math.pow(1 - seg(t, 3.4, 5.0), 3));
+      for (let k = 0; k < TT.n; k++) {
+        const s = this.slot(rot, k);
+        this.plate(k, s);
+        if (k === gSlot && t >= grabT) continue;
+        const cook = k === nSlot ? 0 : 0.55 + 0.45 * hash1(k + 40);
+        this.put(k, s.x, TT.top + 0.13, s.z, -s.a * Math.PI * 2, { cook });
+      }
+      // 筷子
+      const hand = new THREE.Vector3(0.62, 0.62, 0.48);
+      const gs = this.slot(rotAt(grabT), gSlot);
+      const gp = new THREE.Vector3(gs.x, TT.top + 0.18, gs.z);
+      const drop = new THREE.Vector3(7.4, 0.06, 1.4);
+      if (t < grabT) {
+        const come = E.inOut(seg(t, 0.3, grabT));
+        const cur = this.slot(rotAt(t), gSlot);
+        const tip = new THREE.Vector3(cur.x, TT.top + 0.18, cur.z).lerp(gp, 0.6);   // 追着肉片，还慢半拍
+        if (come > 0) this.chop.set(tip.clone().addScaledVector(hand, 11 * (1 - come)), hand, 0.5 - 0.2 * seg(t, grabT - 0.2, grabT));
+      } else if (t < 2.7) {
+        const up = E.inOut(seg(t, grabT, 2.1)), mv = E.inOut(seg(t, 2.1, 2.6));
+        const tip = gp.clone().add(new THREE.Vector3(0.4 * up, 0.9 * up * (1 - mv), 0.5 * up)).lerp(drop.clone().setY(0.2 + 0.9 * (1 - mv)), mv);
+        this.chop.set(tip, hand, 0.3);
+        this.put(gSlot, tip.x, tip.y - 0.05, tip.z, -gs.a * Math.PI * 2, { cook: 0.95, tilt: -1.0 * up * (1 - mv), bend: 0.8 * up * (1 - mv) });
+        const ground = Math.hypot(tip.x, tip.z) < TT.R ? TT.top : 0;
+        this.shadowAt(tip.x, tip.z, Math.max(0, tip.y - ground - 0.1), -gs.a * Math.PI * 2);
+      } else {
+        this.put(gSlot, drop.x, drop.y, drop.z, 0.4, { cook: 0.95 });
+        const lay = E.inOut(seg(t, 2.7, 3.4));
+        const restTip = this.restTop.clone().add(new THREE.Vector3(-0.5, 0.06, -0.2));   // 筷子尖搁在筷子架上，手那头朝右前方
+        const restDir = new THREE.Vector3(0.75, -0.02, 0.62);
+        const tip = drop.clone().setY(0.3).lerp(restTip, lay);
+        const dir = hand.clone().lerp(restDir, lay).normalize();
+        this.chop.set(tip, dir, 0.3 - 0.15 * lay);
+      }
+      // “最新”的牌子
+      const ns = this.slot(rot, nSlot);
+      const tagA = seg(t, 4.4, 4.8);
+      if (tagA > 0) {
+        this.newest.position.set(ns.x, TT.top + 1.3 + 0.2 * (1 - E.outBack(tagA)), ns.z);
+        this.newest.quaternion.copy(this.cam.quaternion); this.newest.scale.setScalar(E.outBack(tagA));
+        this.newest.material.uniforms.uAlpha.value = tagA; this.newest.visible = true;
+      }
+    }
+    // ---- outro（交给第 6 场）：碟子和肉收走，转盘缩成砧板大小，镜头升到砧板上方 ----
+    const O = this.outro || 0;
+    const ce = E.inOut(seg(O, 0.1, 1));
+    this.cam.position.lerpVectors(CAM5.pos, CAM6.a.pos, ce);
+    this.cam.quaternion.slerpQuaternions(CAM5.quat, CAM6.a.quat, ce);
+    this.cam.updateMatrixWorld(true);
+    const ds = lerp(1, BOARD.R / TT.R, ce);
+    this.disk.scale.set(ds, 1, ds);
+    if (O > 0) {
+      const sh = 1 - E.inOut(seg(O, 0, 0.35));
+      this.slices.forEach(m => m.scale.multiplyScalar(sh));
+      this.plates.forEach(m => m.scale.multiplyScalar(sh));
+      this.newest.visible = false; this.chop.hide(); this.shadow.visible = false; this.rest.visible = O < 0.15;
+      rot += 0.06 * E.out(O);
+    }
+    this.disk.rotation.y = -rot * Math.PI * 2;
+
+    this.blurPass = this.blurPass || new BlurPass();
+    this.blurPass.run(r, rt, () => r.render(this.scene, this.cam), { amt: 1, max: 4, band: [0.68, 1.0] });
+
+    const beat = this.def.beats[b];
+    const a = Math.round(E.out(seg(t, 0.2, 0.8)) * 30) / 30;
+    // 暗角不随拍子变：只在尺寸变化时画一次；底部压暗和字画在一小块局部画布上，淡入淡出只改透明度、不重画
+    this.text.draw('vig', ctx => {
+      const g = ctx.createRadialGradient(960, 480, 520, 960, 540, 1250);
+      g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(0,0,0,0.55)');
+      ctx.fillStyle = g; ctx.fillRect(0, 0, LW, LH);
+    });
+    this.cap.draw(JSON.stringify([b]), ctx => {
+      const lg = ctx.createLinearGradient(0, 760, 0, LH);
+      lg.addColorStop(0, 'rgba(0,0,0,0)'); lg.addColorStop(0.4, `rgba(6,4,2,${0.7 })`); lg.addColorStop(1, `rgba(6,4,2,${0.9 })`);
+      ctx.fillStyle = lg; ctx.fillRect(0, 760, LW, LH - 760);
+      drawCornerText(ctx, beat.main, beat.sub, 1);
+    });
+    this.cap.mesh.material.uniforms.uAlpha.value = a;
+    r.setRenderTarget(rt); r.render(this.ovScene, ORTHO);
+  }
+}
+
+
+/* =========================================================================
+   第 6 场：活到八百岁 —— 两块年轮：我们的砧板，和刻着“彭祖”的老树桩
+   ========================================================================= */
+const BOARD = { R: 4.6, top: 0.9 };
+const STUMP = { x: 10.2, R: 4.0, top: 1.5 };
+const CAM6 = {
+  a: camPose(new THREE.Vector3(0, 11.2, 12.8), new THREE.Vector3(0, 0.3, 0.7)),
+  b: camPose(new THREE.Vector3(5.1, 13.6, 17.2), new THREE.Vector3(5.1, 0.3, 0.9)),
+  c: camPose(new THREE.Vector3(5.1, 31, 18), new THREE.Vector3(5.1, 0, 0.2)),
+};
+const RING_FS = `
+uniform float uCount, uSplitFront, uSeed, uDark, uGlow; uniform vec3 uWaves;
+varying vec2 vUv;
+${NOISE_GLSL}
+void main(){
+  vec2 p = (vUv - 0.5) * 2.0; float r = length(p); float a = atan(p.y, p.x);
+  vec2 dir = vec2(cos(a), sin(a));
+  float rr = r + (fbm(dir * 1.6 + uSeed) - 0.5) * 0.06 * r + (fbm(p * 3.0 + uSeed) - 0.5) * 0.008;
+  vec3 wood = mix(vec3(0.84, 0.66, 0.45), vec3(0.74, 0.54, 0.35), fbm(p * 5.0 + uSeed));
+  wood = mix(wood, wood * vec3(0.78, 0.62, 0.5), uDark);
+  float x = rr / (0.95 / 80.0);                     // 粗年轮的序号坐标：80 圈正好铺到边
+  float grown = 1.0 - smoothstep(uCount - 0.5, uCount + 0.5, x);
+  float f = fract(x), aa = fwidth(x);
+  float thick = smoothstep(0.55 - aa, 0.85 + aa, f) * (1.0 - smoothstep(0.93, 1.0 + aa, f));
+  thick = mix(thick, 0.3, clamp(aa * 2.5 - 0.5, 0.0, 1.0));   // 远了就变成均匀的颜色，不出摩尔纹
+  float x2 = x * 10.0, f2 = fract(x2), aa2 = fwidth(x2);
+  float thin = 1.0 - smoothstep(0.08, 0.1 + aa2 * 1.5, min(f2, 1.0 - f2));
+  thin = mix(thin, 0.4, clamp(aa2 * 2.0 - 0.6, 0.0, 1.0));  // 太密就变成一层均匀的细纹
+  thin *= 1.0 - smoothstep(uSplitFront - 0.03, uSplitFront, rr);
+  vec3 col = wood * (1.0 - 0.55 * thick * grown - 0.42 * thin * grown);
+  col += vec3(1.0, 0.82, 0.5) * exp(-pow((rr - uSplitFront) * 60.0, 2.0)) * step(0.02, uSplitFront) * step(uSplitFront, 1.0) * 0.8;   // 正在裂开的那一圈亮一下
+  // 新切开、还没长出年轮的地方：浅色的边材
+  col = mix(vec3(0.88, 0.74, 0.55) * (0.92 + 0.12 * fbm(p * 6.0)), col, grown);
+  // 两道放射状的干裂
+  col = mix(vec3(0.32, 0.18, 0.09), col, smoothstep(0.0, 0.025, rr));   // 髓心
+  col *= 0.72 + 0.28 * smoothstep(1.0, 0.92, r);
+  vec3 glow = vec3(1.0, 0.8, 0.45);
+  col += glow * uGlow * exp(-pow((rr - 0.94) * 30.0, 2.0)) * 1.1;
+  for (int i = 0; i < 3; i++) {
+    float w = uWaves[i];
+    if (w > 0.0) col += glow * exp(-pow((rr - w) * 16.0, 2.0)) * 0.9 * (1.0 - smoothstep(0.9, 1.3, w));
+  }
+  gl_FragColor = vec4(col, 1.0);
+}`;
+const SIDE_VS = `varying vec2 vUv; varying vec3 vN; varying vec3 vW;
+void main(){ vUv = uv; vN = normalize(mat3(modelMatrix) * normal); vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`;
+const SIDE_FS = `
+uniform vec3 uKey; uniform float uBark, uHasText; uniform sampler2D uText; varying vec2 vUv; varying vec3 vN; varying vec3 vW;
+${NOISE_GLSL}
+void main(){
+  vec3 N = normalize(vN); float d = max(dot(N, normalize(uKey)), 0.0);
+  float g = fbm(vec2(vUv.x * 80.0, vUv.y * 2.0));
+  vec3 smoothW = mix(vec3(0.40, 0.25, 0.14), vec3(0.55, 0.36, 0.21), g);
+  float ridge = fbm(vec2(vUv.x * 120.0, vUv.y * 3.0) + fbm(vUv * vec2(40.0, 2.0)) * 2.5);
+  vec3 bark = mix(vec3(0.10, 0.07, 0.045), vec3(0.34, 0.24, 0.15), smoothstep(0.35, 0.75, ridge));
+  vec3 col = mix(smoothW, bark, uBark);
+  if (uHasText > 0.5) {
+    float m = texture2D(uText, vUv).a;
+    float e = texture2D(uText, vUv + vec2(0.0008, 0.006)).a;
+    col = mix(col, vec3(0.70, 0.52, 0.32) * (0.8 + 0.3 * g), m);           // 刻掉树皮，露出里面的木头
+    col *= 1.0 - 0.45 * clamp(e - m, 0.0, 1.0);                             // 刻痕的阴影边
+  }
+  col *= 0.3 + 0.8 * d;
+  gl_FragColor = vec4(col, 1.0);
+}`;
+function liveChip(w, h) {
+  const c = document.createElement('canvas'); c.width = Math.round(w * 200); c.height = Math.round(h * 200);
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.NoColorSpace; tex.anisotropy = 8;
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.ShaderMaterial({
+    uniforms: { map: { value: tex }, uAlpha: { value: 1 } }, vertexShader: BASIC_VS, fragmentShader: LABEL_FS, transparent: true, depthWrite: false,
+  }));
+  m.renderOrder = 20;
+  let last = null;
+  m.userData.set = (a, b2) => {
+    const key = a + '|' + b2; if (key === last) return; last = key;
+    const x = c.getContext('2d'); x.clearRect(0, 0, c.width, c.height);
+    x.fillStyle = 'rgba(18,12,8,0.84)'; x.beginPath(); x.roundRect(4, 4, c.width - 8, c.height - 8, 30); x.fill();
+    x.fillStyle = '#fff3e0'; x.textBaseline = 'middle'; x.textAlign = 'left';
+    x.font = `600 58px ${CN}`; x.fillText(a, 40, c.height / 2);
+    const aw = x.measureText(a).width;
+    x.fillStyle = '#ffd27a'; x.font = `bold 96px Arial`; x.textAlign = 'right'; x.fillText(b2, c.width - 40, c.height / 2 + 4);
+    tex.needsUpdate = true;
+  };
+  return m;
+}
+
+class Scene6 {
+  constructor(def) {
+    this.def = def;
+    this.beats = def.beats.map((b, i) => ({ ...b, dur: [3.2, 3.4, 3.4, 4.6][i] }));
+    this.cam = new THREE.PerspectiveCamera(30, 16 / 9, 0.1, 200);
+    this.key = new THREE.Vector3(-0.35, 1.0, 0.45).normalize();
+    const X = this.scene = new THREE.Scene();
+    const table = new THREE.Mesh(new THREE.PlaneGeometry(120, 120), new THREE.ShaderMaterial({ vertexShader: WORLD_VS, fragmentShader: TABLE5_FS }));
+    table.rotation.x = -Math.PI / 2; X.add(table);
+    const shMat = new THREE.ShaderMaterial({ uniforms: { uOp: { value: 0.7 } }, vertexShader: BASIC_VS, fragmentShader: SHADOW_FS, transparent: true, depthWrite: false });
+    const mk = (R, top, x, seed, bark) => {
+      const g = new THREE.Group(); g.position.x = x; X.add(g);
+      const topU = { uCount: { value: 0 }, uSplitFront: { value: 0 }, uSeed: { value: seed }, uDark: { value: 0 }, uGlow: { value: 0 }, uWaves: { value: new THREE.Vector3(-1, -1, -1) } };
+      const face = new THREE.Mesh(new THREE.CircleGeometry(R, 200), new THREE.ShaderMaterial({ uniforms: topU, vertexShader: BASIC_VS, fragmentShader: RING_FS }));
+      face.rotation.x = -Math.PI / 2; face.position.y = top; g.add(face);
+      const sideU = { uKey: { value: this.key }, uBark: { value: bark }, uHasText: { value: 0 }, uText: { value: null } };
+      const side = new THREE.Mesh(new THREE.CylinderGeometry(R, R * (bark ? 1.06 : 1.0), top, 160, 1, true), new THREE.ShaderMaterial({ uniforms: sideU, vertexShader: SIDE_VS, fragmentShader: SIDE_FS }));
+      side.position.y = top / 2; side.rotation.y = Math.PI; g.add(side);
+      const sh = new THREE.Mesh(new THREE.PlaneGeometry(R * 2.9, R * 2.9), shMat); sh.rotation.x = -Math.PI / 2; sh.position.set(0.3, 0.01, 0.5); g.add(sh);
+      return { g, topU, sideU };
+    };
+    this.board = mk(BOARD.R, BOARD.top, 0, 1.3, 0);
+    this.stump = mk(STUMP.R, STUMP.top, STUMP.x, 7.7, 1);
+    // 树桩侧面刻字“彭祖”
+    const tc = document.createElement('canvas'); tc.width = 4096; tc.height = 512;
+    const tx = tc.getContext('2d'); tx.fillStyle = '#000'; tx.textAlign = 'center'; tx.textBaseline = 'middle';
+    tx.font = `900 330px ${SERIF}`;
+    tx.fillText('彭 祖', 2048, 270);
+    const ttex = new THREE.CanvasTexture(tc); ttex.colorSpace = THREE.NoColorSpace; ttex.anisotropy = 8;
+    this.stump.sideU.uText.value = ttex; this.stump.sideU.uHasText.value = 1;
+    this.stump.topU.uCount.value = 80; this.stump.topU.uSplitFront.value = 2; this.stump.topU.uDark.value = 1;
+    this.labBoard = liveChip(3.6, 1.0); X.add(this.labBoard);
+    this.labStump = liveChip(3.6, 1.0); X.add(this.labStump);
+    this.text = new Surface();
+    this.cap = new Panel(0, 700, 1920, 380);
+    this.ovScene = new THREE.Scene(); this.ovScene.add(fullQuad(this.text.tex)); this.ovScene.add(this.cap.mesh);
+    this.blur = new BlurPass();
+  }
+  resize(W, H) { this.text.resize(W, H); if (this.cap) this.cap.resize(W, H); this.blur.resize(W, H); }
+  stand(m, pos, alpha) { m.position.copy(pos); m.quaternion.copy(this.cam.quaternion); m.material.uniforms.uAlpha.value = alpha; m.visible = alpha > 0.001; }
+
+  render(r, rt, b, t, amb, clock) {
+    const B = this.board.topU, S = this.stump.topU;
+    let A = CAM6.a, C = CAM6.a, e = 0;
+    if (b === 2) { C = CAM6.b; e = E.inOut(seg(t, 0, 1.4)); }
+    if (b === 3) { A = CAM6.b; C = CAM6.c; e = E.inOut(seg(t, 2.6, 4.4)); }
+    this.cam.position.lerpVectors(A.pos, C.pos, e);
+    this.cam.quaternion.slerpQuaternions(A.quat, C.quat, e);
+    this.cam.updateMatrixWorld(true);
+
+    const grow = b === 0 ? E.inOut(seg(t, 0.4, 2.8)) : 1;
+    const split = b === 1 ? E.inOut(seg(t, 0.4, 2.8)) : b > 1 ? 1 : 0;
+    B.uCount.value = 80 * grow;
+    B.uSplitFront.value = split * 1.05;
+    B.uDark.value = 0.75 * split;
+    const glow = b === 2 ? seg(t, 2.0, 2.3) * (1 - seg(t, 2.7, 3.3)) : b === 3 ? 0.8 * E.inOut(seg(t, 3.0, 3.8)) : 0;   // 最后两圈外圈一直亮着
+    B.uGlow.value = S.uGlow.value = glow;
+    const waves = b === 3 ? [0.4, 1.4, 2.4].map(t0 => t >= t0 ? (t - t0) * 0.55 : -1) : [-1, -1, -1];
+    B.uWaves.value.set(...waves); S.uWaves.value.set(...waves);
+
+    const rings = b === 0 ? Math.round(80 * grow) : Math.round(80 + 720 * split);
+    this.labBoard.userData.set('我们', `${rings} 圈`);
+    this.stand(this.labBoard, new THREE.Vector3(-2.4, BOARD.top + 1.2, -BOARD.R * 0.55), b === 0 ? seg(t, 0.3, 0.7) : 1);
+    this.labStump.userData.set('彭祖', '800+ 圈');
+    this.stand(this.labStump, new THREE.Vector3(STUMP.x + 1.8, STUMP.top + 1.2, -STUMP.R * 0.55), b < 2 ? 0 : b === 2 ? seg(t, 1.2, 1.6) : 1);
+
+    this.blur.run(r, rt, () => r.render(this.scene, this.cam), { amt: 1, max: 4, band: [0.7, 1.0] });
+
+    const beat = this.def.beats[b];
+    let main = beat.main;
+    if (b === 3) main = ['AI 万岁', 'AI 万岁万岁', 'AI 万岁万岁万万岁'][Math.max(0, waves.filter(w => w >= 0).length - 1)];
+    const a = Math.round(E.out(seg(t, b === 3 ? 0.4 : 0.2, b === 3 ? 0.8 : 0.8)) * 30) / 30;
+    // 暗角不随拍子变：只在尺寸变化时画一次；底部压暗和字画在一小块局部画布上，淡入淡出只改透明度、不重画
+    this.text.draw('vig', ctx => {
+      const g = ctx.createRadialGradient(960, 480, 560, 960, 540, 1250);
+      g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(0,0,0,0.55)');
+      ctx.fillStyle = g; ctx.fillRect(0, 0, LW, LH);
+    });
+    this.cap.draw(JSON.stringify([b, main]), ctx => {
+      const lg = ctx.createLinearGradient(0, 760, 0, LH);
+      lg.addColorStop(0, 'rgba(0,0,0,0)'); lg.addColorStop(0.4, `rgba(6,4,2,${0.7 })`); lg.addColorStop(1, `rgba(6,4,2,${0.9 })`);
+      ctx.fillStyle = lg; ctx.fillRect(0, 760, LW, LH - 760);
+      drawCornerText(ctx, main, beat.sub, 1);
+    });
+    this.cap.mesh.material.uniforms.uAlpha.value = a;
+    r.setRenderTarget(rt); r.render(this.ovScene, ORTHO);
+  }
+}
+
+/* =========================================================================
+   第 7 场：回到开场那张无聊模板，然后它自己也老了
+   ========================================================================= */
+const AGE_VS = `
+uniform float uAge; varying vec2 vUv; varying vec3 vP; varying vec3 vL;
+void main(){
+  vUv = uv; vL = position; vec3 p = position;
+  // 四个角往上卷，像一片涮过头的肉
+  vec2 c = vec2(8.0, 4.5) - abs(p.xy);
+  float d = min(length(c), 4.2);
+  float curl = pow(1.0 - d / 4.2, 2.0);
+  p.z += uAge * 2.6 * curl;
+  p.xy -= sign(p.xy) * uAge * 0.7 * curl;
+  p.z += uAge * 0.06 * sin(p.x * 0.8) * sin(p.y * 1.1);
+  vec4 mv = modelViewMatrix * vec4(p, 1.0); vP = mv.xyz;
+  gl_Position = projectionMatrix * mv;
+}`;
+const AGE_FS = `
+uniform sampler2D map; uniform float uAge; varying vec2 vUv; varying vec3 vP; varying vec3 vL;
+${NOISE_GLSL}
+void main(){
+  vec3 c = texture2D(map, vUv).rgb;
+  vec3 N = normalize(cross(dFdx(vP), dFdy(vP)));
+  float shade = mix(1.0, 0.45 + 0.55 * abs(N.z), uAge);
+  float stain = fbm(vL.xy * 0.5 + 3.0);
+  vec2 e = vec2(8.0, 4.5) - abs(vL.xy);
+  float edge = 1.0 - smoothstep(0.0, 1.6, min(e.x, e.y));
+  vec3 paper = c * mix(vec3(1.0), vec3(0.88, 0.83, 0.74), uAge);            // 发黄发灰，像涮老了
+  paper = mix(paper, paper * vec3(0.80, 0.73, 0.64), uAge * (0.18 * smoothstep(0.5, 0.8, stain) + 0.55 * edge));
+  gl_FragColor = vec4(paper * shade, 1.0);
+}`;
+class Scene7 {
+  constructor(def, s1) {
+    this.def = def; this.s1 = s1;
+    this.beats = def.beats.map((b, i) => ({ ...b, dur: [1.0, 5.0][i] }));
+    this.slide = new Surface(); this.over = new Surface();
+    this.scene = new THREE.Scene();
+    this.cam = new THREE.PerspectiveCamera(30, 16 / 9, 0.1, 100);
+    this.cam.position.set(0, 0, 4.5 / Math.tan(THREE.MathUtils.degToRad(15)));
+    this.mat = new THREE.ShaderMaterial({ uniforms: { map: { value: this.slide.tex }, uAge: { value: 0 } }, vertexShader: AGE_VS, fragmentShader: AGE_FS, side: THREE.DoubleSide });
+    this.scene.add(new THREE.Mesh(new THREE.PlaneGeometry(16, 9, 192, 108), this.mat));
+    this.ovScene = new THREE.Scene(); this.ovScene.add(fullQuad(this.over.tex));
+  }
+  resize(W, H) { this.slide.resize(W, H); this.over.resize(W, H); }
+  render(r, rt, b, t) {
+    const st = {
+      theme: 'white', title: '谢谢大家', titleSel: 0, caretOn: false, caretT: 0, comp: null, cands: null, sel: 0,
+      bullets: [1, 1, 1], bulletTexts: ['新模型：刚下锅', '上一个：老了老了', '我们：八百岁'], hl: -1, hlP: 0, bodySel: 0,
+      chartA: 1, line: { mode: 'steam' }, chartSel: 0, page: '7',
+    };
+    this.slide.draw('s7', (ctx, k) => this.s1.drawSlide(ctx, st, k));
+    const age = b === 1 ? E.inOut(seg(t, 0.2, 3.6)) : 0;
+    this.mat.uniforms.uAge.value = age;
+    const toast = b === 1 ? E.out(seg(t, 1.6, 2.1)) : 0;
+    this.over.draw(JSON.stringify(Math.round(toast * 60)), ctx => { if (toast > 0) drawToast(ctx, toast); });
+    r.setRenderTarget(rt); r.setClearColor(0x000000, 1); r.clear();
+    r.render(this.scene, this.cam);
+    r.render(this.ovScene, ORTHO);
+  }
+}
+// Windows 风格的通知弹窗，从右下角滑进来
+function drawToast(ctx, p) {
+  const w = 600, h = 168, x = LW - 28 - w + (1 - p) * (w + 60), y = LH - 100 - h;
+  ctx.save();
+  ctx.globalAlpha = Math.min(1, p * 1.5);
+  ctx.shadowColor = 'rgba(0,0,0,0.35)'; ctx.shadowBlur = 30; ctx.shadowOffsetY = 8;
+  ctx.fillStyle = '#f3f3f3'; ctx.beginPath(); ctx.roundRect(x, y, w, h, 10); ctx.fill();
+  ctx.shadowColor = 'transparent';
+  ctx.strokeStyle = '#dcdcdc'; ctx.lineWidth = 1; ctx.stroke();
+  // 小图标：一张带折角的文档
+  ctx.fillStyle = '#c55a2b'; ctx.beginPath(); ctx.roundRect(x + 22, y + 18, 26, 30, 4); ctx.fill();
+  ctx.fillStyle = '#fff'; ctx.fillRect(x + 28, y + 26, 14, 3); ctx.fillRect(x + 28, y + 33, 14, 3); ctx.fillRect(x + 28, y + 40, 9, 3);
+  ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+  ctx.fillStyle = '#444'; ctx.font = `20px ${CN}`; ctx.fillText('演示文稿', x + 60, y + 33);
+  ctx.fillStyle = '#777'; ctx.font = `22px Arial`; ctx.fillText('×', x + w - 40, y + 33);
+  ctx.fillText('···', x + w - 84, y + 30);
+  ctx.fillStyle = '#111'; ctx.font = `600 26px ${CN}`; ctx.fillText('本演示文稿已有新版本', x + 24, y + 82);
+  ctx.fillStyle = '#333'; ctx.font = `22px ${CN}`; ctx.fillText('此版本将于 2027 年 1 月退役。', x + 24, y + 122);
+  ctx.restore();
+}
+
+/* =========================================================================
+   占位场：写着场名和这一拍屏幕上的字
+   ========================================================================= */
+class Placeholder {
+  constructor(def, idx) {
+    this.def = def; this.idx = idx;
+    this.beats = def.beats.map(b => ({ ...b, dur: 0.9 }));
+    this.surf = new Surface();
+    this.scene = new THREE.Scene();
+    this.scene.add(fullQuad(this.surf.tex, false));
+  }
+  resize(W, H) { this.surf.resize(W, H); }
+  render(r, rt, b, t) {
+    const a = Math.round(E.out(seg(t, 0, 0.6)) * 30) / 30;
+    const d = this.def, beat = d.beats[b];
+    this.surf.draw(`${b}|${a}`, ctx => {
+      ctx.fillStyle = d.bg; ctx.fillRect(0, 0, LW, LH);
+      const fg = d.light ? '#222' : '#f4efe8', dim = d.light ? 'rgba(0,0,0,0.45)' : 'rgba(255,240,225,0.45)';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillStyle = dim; ctx.font = `28px ${CN}`;
+      ctx.fillText('占 位 画 面', 960, 360);
+      ctx.fillStyle = fg; ctx.font = `600 76px ${CN}`;
+      ctx.fillText(`第 ${this.idx + 1} 场 · ${d.name}`, 960, 450);
+      for (let i = 0; i < d.beats.length; i++) {
+        ctx.beginPath(); ctx.arc(960 + (i - (d.beats.length - 1) / 2) * 34, 540, i === b ? 9 : 6, 0, Math.PI * 2);
+        ctx.fillStyle = i === b ? fg : dim; ctx.fill();
+      }
+      ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+      ctx.globalAlpha = a;
+      if (beat.main) { ctx.fillStyle = fg; ctx.font = `600 64px ${CN}`; ctx.fillText(beat.main, 96, beat.sub ? 930 : 980); }
+      if (beat.sub) { ctx.fillStyle = dim; ctx.font = `30px ${CN}`; ctx.fillText(beat.sub, 98, 990); }
+      ctx.globalAlpha = 1;
+    });
+    r.setRenderTarget(rt);
+    r.setClearColor(0x000000, 1); r.clear();
+    r.render(this.scene, ORTHO);
+  }
+}
+
+/* =========================================================================
+   转场：把前后两场的离屏纹理合起来
+   ========================================================================= */
+const TRANS_TYPES = { none: 0, fade: 1, drop: 2, ladle: 3, splash: 4, spin: 5, collapse: 6, handoff: 1 };
+const COMP_FS = `
+uniform sampler2D tA, tB; uniform float uP; uniform int uType; uniform vec2 uRes; uniform vec4 uGrid;
+varying vec2 vUv;
+const vec2 AS = vec2(16.0, 9.0);
+vec3 sampleRot(sampler2D t, vec2 uv, float ang){
+  vec2 c = (uv - 0.5) * AS; float s = sin(ang), co = cos(ang);
+  c = mat2(co, -s, s, co) * c; vec2 q = c / AS + 0.5;
+  if (q.x < 0.0 || q.y < 0.0 || q.x > 1.0 || q.y > 1.0) return vec3(0.0);
+  return texture2D(t, q).rgb;
+}
+void main(){
+  vec2 uv = vUv;
+  vec3 a = texture2D(tA, uv).rgb;
+  vec3 col = a;
+  float p = uP;
+  if (uType == 1) {
+    col = mix(a, texture2D(tB, uv).rgb, smoothstep(0.0, 1.0, p));
+  } else if (uType == 2) {            // 落进汤里：涟漪
+    vec2 c = (uv - 0.5) * AS / 9.0; float r = length(c);
+    float amp = 0.018 * (1.0 - p) * smoothstep(0.0, 0.2, p);
+    vec2 off = (c / max(r, 1e-4)) * sin(r * 38.0 - p * 22.0) * amp;
+    col = mix(a, texture2D(tB, uv + off).rgb, smoothstep(0.1, 0.7, p));
+  } else if (uType == 3) {            // 一把漏勺从右边滑进来，勺眼对着周期表的格子；然后勺子迎上镜头，整张表从勺眼里露出来
+    vec2 px = vec2(uv.x, 1.0 - uv.y) * vec2(1920.0, 1080.0);
+    vec3 bb = texture2D(tB, uv).rgb;
+    float sl = 1.0 - pow(1.0 - clamp(p / 0.45, 0.0, 1.0), 3.0);
+    float zm = smoothstep(0.42, 0.95, p);
+    vec2 C = vec2(mix(2850.0, 960.0, sl), mix(600.0, 540.0, sl));
+    float R = mix(440.0, 1350.0, zm * zm);
+    vec2 dv = px - C; float d = length(dv);
+    float ang = atan(-dv.y, dv.x);
+    float lit = 0.5 + 0.5 * cos(ang - 2.36);                 // 光从左上来
+    vec3 steel = vec3(0.70, 0.72, 0.76);
+    // 勺柄：从勺边往右上方伸出去，越远越细
+    vec2 hd = normalize(vec2(1.0, -0.22));
+    float along = dot(dv, hd), across = dot(dv, vec2(-hd.y, hd.x));
+    float hw = mix(46.0, 30.0, clamp((along - R) / 1400.0, 0.0, 1.0)) * (R / 440.0);
+    float inH = step(R * 0.85, along) * (1.0 - smoothstep(hw - 1.5, hw, abs(across)));
+    // 勺子在汤面上的影子
+    float sh = (1.0 - smoothstep(R, R + 110.0, d)) * 0.55
+             + step(R * 0.85, along) * (1.0 - smoothstep(hw, hw + 70.0, abs(across - 34.0))) * 0.4;
+    col = a * (1.0 - clamp(sh, 0.0, 0.6));
+    if (inH > 0.0 && d > R - 6.0) {
+      float t = across / hw;
+      vec3 hc = steel * (0.42 + 0.5 * (1.0 - t * t)) + vec3(1.0) * exp(-pow(t + 0.45, 2.0) * 30.0) * 0.4;
+      col = mix(col, hc, inH);
+    }
+    if (d < R) {
+      float rimW = R * 0.055;
+      // 勺眼：对着周期表的格子，从小圆孔张大成牌子的圆角方形
+      vec2 cc = (px - uGrid.xy) / uGrid.zw; vec2 cell = cc - floor(cc + 0.5);
+      vec2 q = cell / vec2(0.446, 0.4545);
+      float k = smoothstep(0.12, 0.85, p);
+      float n = mix(2.0, 9.0, k);
+      float hd2 = pow(pow(abs(q.x), n) + pow(abs(q.y), n), 1.0 / n);
+      float rad = mix(0.2, 1.0, k);
+      float hole = (1.0 - smoothstep(rad - 0.05, rad, hd2)) * step(d, R - rimW * 1.6);
+      float x = d / R;
+      // 勺面是凹的：中间暗、靠边亮，左上有一道弧形高光
+      vec3 bowl = steel * (0.32 + 0.5 * x) + vec3(1.0) * exp(-pow(x - 0.8, 2.0) * 70.0) * lit * 0.55;
+      float holeEdge = smoothstep(rad - 0.16, rad - 0.05, hd2) * hole;
+      vec3 inside = mix(bowl, bb * (0.78 + 0.22 * k), hole) * (1.0 - 0.25 * holeEdge);
+      // 勺边：一圈卷起来的金属
+      float rimT = clamp((d - (R - rimW)) / rimW, 0.0, 1.0);
+      vec3 rimCol = steel * (0.45 + 0.65 * lit * sin(rimT * 3.14159)) + vec3(1.0) * pow(lit, 10.0) * 0.5 * sin(rimT * 3.14159);
+      col = mix(inside, rimCol, smoothstep(R - rimW, R - rimW + 2.0, d));
+    }
+    col = mix(col, bb, smoothstep(0.88, 1.0, p));
+  } else if (uType == 4) {            // 水花：从中心不规则地溅开
+    vec2 c = (uv - 0.5) * AS / 9.0; float r = length(c); float ang = atan(c.y, c.x);
+    float R = p * 1.3 + sin(ang * 7.0 + 1.0) * 0.04 + sin(ang * 13.0 + 2.0) * 0.025;
+    vec2 off = (c / max(r, 1e-4)) * sin((r - R) * 60.0) * 0.012 * smoothstep(0.25, 0.0, abs(r - R)) * (1.0 - p);
+    col = mix(texture2D(tA, uv - off).rgb, texture2D(tB, uv + off).rgb, smoothstep(R + 0.01, R - 0.01, r));
+    float foam = smoothstep(0.035, 0.0, abs(r - R)) * (0.6 + 0.4 * sin(ang * 23.0 + r * 40.0));
+    col += vec3(0.95, 0.9, 0.82) * foam * (1.0 - p) * 0.9;
+  } else if (uType == 5) {            // 旋转模糊：越转越快
+    vec3 sa = vec3(0.0), sb = vec3(0.0);
+    float a1 = p * p * 4.0, a2 = -(1.0 - p) * (1.0 - p) * 4.0;
+    for (int i = 0; i < 10; i++) {
+      float f = float(i) / 9.0;
+      sa += sampleRot(tA, uv, a1 * (0.8 + 0.2 * f));
+      sb += sampleRot(tB, uv, a2 * (0.8 + 0.2 * f));
+    }
+    col = mix(sa / 10.0, sb / 10.0, smoothstep(0.35, 0.65, p));
+  } else if (uType == 6) {            // 选中框把世界收回成一张纸
+    float sc = mix(1.0, 0.62, smoothstep(0.0, 0.5, p));
+    float sy = sc * (1.0 - smoothstep(0.45, 0.85, p) * 0.995);
+    vec2 q = (uv - 0.5) / vec2(sc, sy) + 0.5;
+    vec3 b = texture2D(tB, uv).rgb;
+    col = b;
+    float fadeA = 1.0 - smoothstep(0.82, 0.95, p);
+    if (q.x >= 0.0 && q.y >= 0.0 && q.x <= 1.0 && q.y <= 1.0) col = mix(b, texture2D(tA, q).rgb, fadeA);
+    vec2 d = abs(uv - 0.5) * uRes - vec2(sc, sy) * 0.5 * uRes;
+    float m = max(d.x, d.y);
+    float border = step(-1.5, m) * step(m, 1.5);
+    col = mix(col, vec3(0.23, 0.49, 0.87), border * smoothstep(0.02, 0.1, p) * fadeA);
+  }
+  gl_FragColor = vec4(col, 1.0);
+}`;
+
+/* =========================================================================
+   HUD：桌号牌页码、备注、自动播放标记、错误
+   ========================================================================= */
+function parseTag(label) {
+  const parts = label.split(' ');
+  return { num: parts[0], rest: parts.slice(1).join(' ') };
+}
+function drawTag(ctx, label, right, bottom, age = 0, alpha = 1, dy = 0) {
+  const { num, rest } = parseTag(label);
+  const nf = `bold 36px ${ARIAL}`, rf = `600 22px ${ARIAL}`;
+  const w = 30 + mw(nf, num) + (rest ? 12 + mw(rf, rest) : 0) + 30, h = 62;
+  const x = right - w, y = bottom - h + dy;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.translate(x + w / 2, y + h / 2);
+  ctx.rotate(age * 0.12); ctx.transform(1, age * 0.12, 0, 1 - age * 0.15, 0, 0);
+  ctx.translate(-w / 2, -h / 2);
+  const ink = `rgb(${Math.round(lerp(31, 128, age))},${Math.round(lerp(61, 112, age))},${Math.round(lerp(122, 98, age))})`;
+  ctx.shadowColor = 'rgba(0,0,0,0.35)'; ctx.shadowBlur = 10; ctx.shadowOffsetY = 3;
+  const g = ctx.createLinearGradient(0, 0, 0, h);
+  g.addColorStop(0, age > 0 ? '#d9d0c2' : '#fbf8f1'); g.addColorStop(1, age > 0 ? '#b8aa98' : '#e9e2d4');
+  ctx.fillStyle = g; ctx.beginPath(); ctx.roundRect(0, 0, w, h, 12); ctx.fill();
+  ctx.shadowColor = 'transparent';
+  ctx.strokeStyle = ink; ctx.lineWidth = 4; ctx.stroke();
+  ctx.lineWidth = 1; ctx.beginPath(); ctx.roundRect(6, 6, w - 12, h - 12, 8); ctx.stroke();
+  ctx.fillStyle = ink; ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+  ctx.font = nf; ctx.fillText(num, 30, h / 2 + 1);
+  if (rest) { ctx.font = rf; ctx.fillText(rest, 30 + mw(nf, num) + 12, h / 2 + 3); }
+  ctx.restore();
+}
+function wrapText(ctx, text, maxW) {
+  const lines = []; let line = '';
+  for (const ch of text) {
+    if (ctx.measureText(line + ch).width > maxW) { lines.push(line); line = ch; } else line += ch;
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+
+/* =========================================================================
+   播放器
+   ========================================================================= */
+const AUTO_HOLD = 2.5, TRANS_MS = 1400;
+// 拍子播完以后画面还会不会自己动（蒸汽、滚汤）。不会动的场，画面停住时就不再重画
+Scene1.prototype.ambient = function (b) { return b === 3; };
+Scene1.prototype.crisp = function (b) { return b < 3; };     // 前三拍是一页“真的”PPT：字必须是满分辨率，不参与降档
+Scene2.prototype.ambient = () => true;
+Scene3.prototype.ambient = () => false;
+Scene4.prototype.ambient = () => true;
+Scene5.prototype.ambient = () => false;
+Scene6.prototype.ambient = () => false;
+Scene7.prototype.ambient = () => false;
+Placeholder.prototype.ambient = () => false;
+// 自动调渲染分辨率：掉帧就降一档，稳了再升回去。数值是相对于屏幕实际像素的比例
+const SCALE_STEPS = [1, 0.85, 0.72, 0.6, 0.5];
+const QS = new URLSearchParams(location.search);
+
+class Deck {
+  constructor(canvas) {
+    this.canvas = canvas;
+    const r = this.r = new THREE.WebGLRenderer({ canvas, antialias: MSAA > 0, alpha: false, powerPreference: 'high-performance' });
+    r.autoClear = false;
+    r.outputColorSpace = THREE.LinearSRGBColorSpace;
+    const s1 = new Scene1(DECK[0]);
+    this.world = new PotWorld(s1.slide.tex);
+    s1.attach(this.world);
+    this.scenes = DECK.map((d, i) => i === 0 ? s1 : i === 1 ? new Scene2(d, this.world) : i === 2 ? new Scene3(d) : i === 3 ? new Scene4(d, this.world) : i === 4 ? new Scene5(d) : i === 5 ? new Scene6(d) : i === 6 ? new Scene7(d, s1) : new Placeholder(d, i));
+    this.s = 0; this.b = 0; this.start = performance.now();
+    this.frozen = null; this.trans = null; this.auto = false; this.notes = false;
+    this.tag = { cur: null, prev: null, at: -1e9 };
+
+    this.compMat = new THREE.ShaderMaterial({
+      uniforms: { tA: { value: null }, tB: { value: null }, uP: { value: 0 }, uType: { value: 0 }, uRes: { value: new THREE.Vector2(1, 1) }, uGrid: { value: new THREE.Vector4(0, 0, 100, 100) } },
+      vertexShader: PASS_VS, fragmentShader: COMP_FS, depthTest: false, depthWrite: false,
+    });
+    this.compScene = new THREE.Scene();
+    const cq = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.compMat); cq.frustumCulled = false;
+    this.compScene.add(cq);
+    this.hudP = { tag: new Panel(1240, 900, 680, 180), auto: new Panel(20, 20, 180, 80), notes: new Panel(0, 0, 1920, 760), err: new Panel(0, 0, 1920, 240), fps: new Panel(1440, 16, 464, 150) };
+    this.hudScene = new THREE.Scene(); Object.values(this.hudP).forEach(p => this.hudScene.add(p.mesh));
+    this.showFps = QS.has('fps');
+    this.si = 0; this.sceneSi = {}; this.adaptOn = !QS.has('scale') && QS.get('adapt') !== '0';
+    if (QS.has('scale')) this.si = Math.max(0, SCALE_STEPS.indexOf(+QS.get('scale')));
+    this.perf = { raf: [], ren: [], lastRen: 0, check: 0, upBlock: 0, lastUp: -1e9, lastChange: 0, good: 0, cpu: 0, skipping: false, quiet: 0 };
+
+    this.resize();
+    addEventListener('resize', () => this.resize());
+  }
+
+  resize() {
+    const iw = innerWidth, ih = innerHeight;
+    let w = iw, h = Math.round(iw * 9 / 16);
+    if (h > ih) { h = ih; w = Math.round(ih * 16 / 9); }
+    const dpr = Math.min(devicePixelRatio || 1, 2);
+    this.r.setPixelRatio(dpr);
+    this.r.setSize(w, h, false);
+    this.canvas.style.width = w + 'px'; this.canvas.style.height = h + 'px';
+    const v = new THREE.Vector2(); this.r.getDrawingBufferSize(v);
+    this.W = v.x; this.H = v.y;
+    Object.values(this.hudP).forEach(p => p.resize(this.W, this.H));
+    this.resizeTargets();
+  }
+  // 按当前渲染比例重建离屏纹理、让各场按新尺寸重画自己的字
+  resizeTargets() {
+    const k = SCALE_STEPS[this.si];
+    const W = Math.round(this.W * k), H = Math.round(this.H * k);
+    if (this.rtA && this.rtA.width === W && this.rtA.height === H) return;
+    if (this.rtA) { this.rtA.dispose(); this.rtB.dispose(); }
+    const opt = { samples: MSAA, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: false, depthBuffer: true };
+    this.rtA = new THREE.WebGLRenderTarget(W, H, opt);
+    this.rtB = new THREE.WebGLRenderTarget(W, H, opt);
+    this.compMat.uniforms.uRes.value.set(W, H);
+    this.tW = W; this.tH = H;                  // 各场按需重建：要画哪一场，才把那一场改成这个尺寸
+    this.lastSk = null;
+    if (this.trans) this.trans.bDone = this.trans.aDone = false;   // 纹理是新的、空的：转场两边都要重画
+  }
+  fit(sc) {
+    if (sc._w === this.tW && sc._h === this.tH) return;
+    sc._w = this.tW; sc._h = this.tH; sc.resize(this.tW, this.tH);
+    if (this.world._w !== this.tW || this.world._h !== this.tH) { this.world._w = this.tW; this.world._h = this.tH; this.world.resize(this.tW, this.tH); }
+  }
+  setScale(si) {
+    si = clamp(si, 0, SCALE_STEPS.length - 1);
+    if (si === this.si) return;
+    this.si = si; this.perf.lastChange = performance.now(); this.perf.ren.length = 0; this.perf.lastRen = 0;
+    this.resizeTargets();
+    if (this.trans) this.trans.bDone = this.trans.aDone = false;
+  }
+  // 每半秒看一眼最近一秒真正重画的帧：平均间隔超过 21ms（不到 48 帧）就降一档；连续 3 秒都在 58 帧以上就试着升一档
+  adapt(now) {
+    const P = this.perf;
+    if (!this.adaptOn || this.frozen != null || now - P.check < 500) return;
+    P.check = now;
+    // 刚换拍、刚切场的半秒不算（第一次画新东西会慢一下）。用中位数：偶尔卡一下不影响，一直慢才会降
+    if (now < P.quiet) { P.ren.length = 0; return; }
+    const win = P.ren.filter(x => now - x.t < 1200);
+    if (win.length < 3 || now - win[0].t < 800) return;
+    const iv = win.map(x => x.dt).sort((a, b) => a - b);
+    const avg = iv[Math.floor(iv.length / 2)];
+    const sc = this.scenes[this.s];
+    if (!this.trans && sc.crisp && sc.crisp(this.b)) return;
+    if (avg > 21 && now - P.lastChange > 1000 && this.si < SCALE_STEPS.length - 1) {
+      if (now - P.lastUp < 2500) P.upBlock = now + 20000;      // 刚升上去就扛不住：20 秒内别再升
+      P.good = 0; this.setScale(this.si + (avg > 50 ? 2 : 1));     // 慢得厉害（不到 20 帧）就一次降两档
+    } else if (avg < 17.2) {
+      if (++P.good >= 6 && this.si > 0 && now > P.upBlock && now - P.lastChange > 3000) { P.good = 0; P.lastUp = now; this.setScale(this.si - 1); }
+    } else P.good = 0;
+  }
+  // 启动时把每一场的每一拍都在后台画一遍：着色器提前编译好、贴图提前传好，现场第一次进某一场时不会卡一下
+  warmup() {
+    const r = this.r, clock = 100;
+    this.scenes.forEach((sc, i) => sc.beats.forEach((bt, j) => {
+      this.fit(sc); sc.render(r, this.rtB, j, bt.dur * 0.6, bt.dur * 0.6, clock);
+      if (sc.ambient(j) && sc.outro !== undefined) { sc.outro = 0.5; sc.render(r, this.rtB, j, bt.dur, bt.dur, clock); sc.outro = 0; }
+    }));
+    this.compMat.uniforms.tA.value = this.rtA.texture; this.compMat.uniforms.tB.value = this.rtB.texture;
+    for (const ty of [1, 3, 4, 6]) { this.compMat.uniforms.uType.value = ty; r.setRenderTarget(this.rtA); r.render(this.compScene, ORTHO); }
+    r.setRenderTarget(null); r.render(this.hudScene, ORTHO);
+    this.lastSk = null;
+  }
+  enterScene(s) {                    // 每一场记住自己合适的渲染比例，回来时直接用
+    if (!this.adaptOn) return;
+    this.sceneSi[this.s] = this.si;
+    if (s !== this.s && this.sceneSi[s] != null) this.setScale(this.sceneSi[s]);
+  }
+
+  // ---- 导航 ----
+  elapsed() { return this.frozen != null ? this.frozen : (performance.now() - this.start) / 1000; }
+  dur(s = this.s, b = this.b) { return this.scenes[s].beats[b].dur; }
+  next() {
+    this.frozen = null;
+    const now = performance.now();
+    if (this.trans) { this.trans = null; this.start = now; }
+    const sc = this.scenes[this.s];
+    if (this.b < sc.beats.length - 1) { this.b++; this.start = now; }
+    else if (this.s < this.scenes.length - 1) {
+      const from = { s: this.s, b: this.b, start: this.start };
+      this.enterScene(this.s + 1);
+      this.s++; this.b = 0;
+      const type = this.scenes[this.s].def.trans || 'fade';
+      if (type === 'cut') this.start = now;      // 两场是同一个镜头，直接切
+      else { const dur = type === 'ladle' ? 2000 : type === 'handoff' ? 2600 : TRANS_MS; this.trans = { from, type, t0: now, dur }; this.start = now + dur; }
+    }
+    this.sync();
+  }
+  prev() {
+    this.frozen = null; this.trans = null;
+    if (this.b > 0) this.b--;
+    else if (this.s > 0) { this.s--; this.b = this.scenes[this.s].beats.length - 1; }
+    else return this.goto(1, 1);
+    this.start = performance.now() - (this.dur() + 0.01) * 1000;
+    this.sync();
+  }
+  // 场号、拍号从 1 数。opts.at：拍内秒数或 'end'；opts.freeze：停在那一刻
+  goto(s, b, opts = {}) {
+    s = clamp(Math.round(s), 1, this.scenes.length) - 1;
+    b = clamp(Math.round(b), 1, this.scenes[s].beats.length) - 1;
+    this.enterScene(s);
+    this.s = s; this.b = b; this.trans = null;
+    let at = opts.at === 'end' ? this.dur(s, b) + 0.01 : (+opts.at || 0);
+    this.start = performance.now() - at * 1000;
+    this.frozen = opts.freeze ? at : null;
+    this.tag.at = -1e9;
+    if (opts.transition != null && s > 0 && (this.scenes[s].def.trans || 'fade') !== 'cut') {
+      // 调试用：停在“进入这一场”的转场中途
+      const fs = s - 1, fb = this.scenes[fs].beats.length - 1;
+      const fstart = performance.now() - (this.dur(fs, fb) + 0.01) * 1000;
+      this.trans = { from: { s: fs, b: fb, start: fstart }, type: this.scenes[s].def.trans || 'fade', t0: 0, dur: TRANS_MS, frozenP: clamp(+opts.transition) };
+      this.frozen = 0;
+    }
+    this.sync();
+  }
+  info() {
+    if (this.trans && this.trans.frozenP == null && performance.now() >= this.trans.t0 + this.trans.dur) this.trans = null;
+    const el = this.elapsed(), d = this.dur();
+    return {
+      scene: this.s + 1, beat: this.b + 1, scenes: this.scenes.length, beats: this.scenes[this.s].beats.length,
+      name: this.scenes[this.s].def.name, t: +Math.max(0, el).toFixed(3), dur: +d.toFixed(3),
+      done: el >= d, transition: this.trans ? this.trans.type : null, auto: this.auto, frozen: this.frozen != null,
+      renderScale: SCALE_STEPS[this.si], skipping: this.perf.skipping,
+      notes: this.scenes[this.s].beats[this.b].notes, errors: window.__errors.slice(),
+    };
+  }
+  sync() {
+    this.perf.quiet = performance.now() + 500;
+    const h = `#${this.s + 1}-${this.b + 1}`;
+    if (location.hash !== h && !(this.frozen != null && location.hash.startsWith(h + '@'))) history.replaceState(null, '', h);
+  }
+
+  // ---- 每帧 ----
+  frame() {
+    requestAnimationFrame(() => this.frame());
+    try { this.render(); } catch (e) { reportError(e); }
+  }
+  render() {
+    const now = performance.now();
+    if (this.trans && this.trans.frozenP == null && now >= this.trans.t0 + this.trans.dur) this.trans = null;
+    const el = this.elapsed(), d = this.dur();
+    const beat = this.scenes[this.s].beats[this.b];
+    if (!this.trans && this.frozen == null) {
+      if (beat.autoNext != null && el > d + beat.autoNext) this.next();
+      else if (this.auto && el > d + AUTO_HOLD) this.next();
+    }
+    const r = this.r, cu = this.compMat.uniforms;
+    const sc = this.scenes[this.s];
+    const t = clamp(this.elapsed(), 0, this.dur()), amb = Math.max(0, this.elapsed());
+    // 蒸汽、气泡这类环境动画用全局时钟，跨场不跳；定格截图时用拍内时间，保证可重复
+    const clock = this.frozen != null ? 100 + this.s * 20 + this.b * 7 + this.elapsed() : now / 1000;
+    const P = this.perf;
+    P.raf.push(now); while (P.raf.length && now - P.raf[0] > 1000) P.raf.shift();
+    // 画面停住了（拍子播完、这一场没有会自己动的东西、没在转场）而且 HUD 也没变：这一帧什么都不画，屏幕保留上一帧
+    const hudKey = this.drawHUD(now, t);
+    const still = !this.trans && (this.frozen != null || (el >= d + 0.05 && !sc.ambient(this.b)));
+    // 画面停住时不花什么力气：直接回到满分辨率，停住的那一帧永远是最清楚的
+    // 回到满分辨率前记住刚才的档位：画面一动起来就直接用回这一档，弱电脑上不用每拍都从头再降一遍
+    const sharpNow = still || (!this.trans && sc.crisp && sc.crisp(this.b));
+    if (this.si > 0 && sharpNow) { this.animSi = this.si; this.setScale(0); }
+    else if (!sharpNow && this.animSi && this.adaptOn) { const k = this.animSi; this.animSi = 0; if (k > this.si) this.setScale(k); }
+    const sk = still ? `${this.s}|${this.b}|${this.frozen}|${this.si}|${this.W}` : null;
+    if (sk && sk === this.lastSk && hudKey === this.lastHud) { P.skipping = true; P.lastRen = 0; return; }
+    P.skipping = false;
+    this.lastSk = sk; this.lastHud = hudKey;
+    const c0 = performance.now();
+    const direct = SCALE_STEPS[this.si] === 1;
+    if (this.trans) {
+      const f = this.trans.from, fs = this.scenes[f.s], fel = (now - f.start) / 1000;
+      const Pp = this.trans.frozenP != null ? this.trans.frozenP : clamp((now - this.trans.t0) / this.trans.dur);
+      const hand = this.trans.type === 'handoff';
+      // 交接式转场：上一场自己把画面演变成下一场的开头（outro），最后一小段再交叉淡入
+      if (hand) fs.outro = Pp;
+      // 遮罩式转场里，上一场只是被盖住的背景：停住的就画一次；还在冒蒸汽的隔一帧画一次（遮罩本身每帧都动）
+      const T = this.trans, aStill = !hand && !fs.ambient(f.b) && fel >= fs.beats[f.b].dur;
+      T.aTick = (T.aTick || 0) + 1;
+      const drawA = hand ? Pp < 1 : !(T.aDone && (aStill || T.aTick % 2 === 0));
+      if (drawA) { this.fit(fs); fs.render(r, this.rtA, f.b, hand ? fs.beats[f.b].dur : clamp(fel, 0, fs.beats[f.b].dur), fel, clock); T.aDone = true; }
+      fs.outro = 0;
+      // 交接转场前 72% 只看得到上一场，下一场不用画
+      const needB = !hand || Pp > 0.72;
+      // 下一场在转场期间停在第 0 秒；如果它没有会自己动的东西，画一次就够了
+      if (needB && !(this.trans.bDone && !sc.ambient(this.b))) { this.fit(sc); sc.render(r, this.rtB, this.b, 0, 0, clock); this.trans.bDone = true; }
+      cu.uType.value = TRANS_TYPES[this.trans.type] || 1;
+      if (sc.ladleGrid) cu.uGrid.value.copy(sc.ladleGrid());
+      cu.uP.value = hand ? seg(Pp, 0.72, 1) : Pp;
+      cu.tA.value = this.rtA.texture; cu.tB.value = this.rtB.texture;
+      r.setRenderTarget(null); r.setClearColor(0x000000, 1); r.clear();
+      r.render(this.compScene, ORTHO);
+    } else if (direct) {
+      // 不在转场、按满分辨率画：直接画到屏幕上，省掉一张离屏纹理和一次全屏拷贝
+      this.fit(sc); sc.render(r, null, this.b, t, amb, clock);
+    } else {
+      this.fit(sc); sc.render(r, this.rtA, this.b, t, amb, clock);
+      cu.uType.value = 0; cu.uP.value = 0; cu.tA.value = this.rtA.texture;
+      r.setRenderTarget(null); r.setClearColor(0x000000, 1); r.clear();
+      r.render(this.compScene, ORTHO);
+    }
+    r.setRenderTarget(null);
+    r.render(this.hudScene, ORTHO);
+    P.cpu = performance.now() - c0;
+    if (P.lastRen) P.ren.push({ t: now, dt: now - P.lastRen });
+    while (P.ren.length && now - P.ren[0].t > 3000) P.ren.shift();
+    P.lastRen = now;
+    this.adapt(now);
+  }
+
+  drawHUD(now, t) {
+    const label = this.trans ? this.tag.cur : tagAt(this.s + 1, this.b + 1, t);
+    if (label !== this.tag.cur) {
+      this.tag.prev = this.tag.cur; this.tag.cur = label;
+      this.tag.at = this.frozen != null ? -1e9 : now;
+    }
+    const a = clamp((now - this.tag.at) / 600);
+    const beat = this.scenes[this.s].beats[this.b];
+    const errs = window.__errors, H = this.hudP;
+    const tagKey = JSON.stringify([this.tag.cur, this.tag.prev, Math.round(a * 40)]);
+    H.tag.mesh.visible = !!(this.tag.cur || (a < 1 && this.tag.prev));
+    if (H.tag.mesh.visible) H.tag.draw(tagKey, ctx => {
+      const R = 1884, B = 1044;
+      if (a < 1 && this.tag.prev) drawTag(ctx, this.tag.prev, R, B, E.out(a), 1 - seg(a, 0.4, 1), 46 * E.in2(a));
+      if (this.tag.cur) drawTag(ctx, this.tag.cur, R, B, 0, seg(a, 0.25, 0.6), 50 * (1 - E.outBack(seg(a, 0.3, 1))));
+    });
+    H.auto.mesh.visible = this.auto;
+    if (this.auto) H.auto.draw('auto', ctx => {
+      ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.beginPath(); ctx.roundRect(36, 36, 112, 40, 20); ctx.fill();
+      ctx.fillStyle = '#ffd27a'; ctx.font = `bold 20px ${ARIAL}`; ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+      ctx.fillText('● AUTO', 54, 57);
+    });
+    H.notes.mesh.visible = this.notes;
+    if (this.notes) H.notes.draw(JSON.stringify([this.s, this.b, this.auto]), ctx => {
+      ctx.font = `30px ${CN}`;
+      const lines = wrapText(ctx, beat.notes || '（这一拍没有备注）', 1680);
+      const h = 130 + lines.length * 46;
+      const y = this.auto ? 92 : 36;
+      ctx.fillStyle = 'rgba(12,12,12,0.86)'; ctx.beginPath(); ctx.roundRect(60, y, 1800, h, 16); ctx.fill();
+      ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#ffd27a'; ctx.font = `600 28px ${CN}`;
+      ctx.fillText(`第 ${this.s + 1} 场 · ${this.scenes[this.s].def.name}　　第 ${this.b + 1} / ${this.scenes[this.s].beats.length} 拍`, 100, y + 44);
+      ctx.fillStyle = '#f2f2f2'; ctx.font = `30px ${CN}`;
+      lines.forEach((l, i) => ctx.fillText(l, 100, y + 98 + i * 46));
+      ctx.fillStyle = 'rgba(255,255,255,0.45)'; ctx.font = `20px ${CN}`;
+      ctx.fillText('→ / 空格 / 点击：下一拍　←：上一拍　N：备注　F：全屏　A：自动播放　P：帧率', 100, y + h - 26);
+    });
+    H.err.mesh.visible = errs.length > 0;
+    if (errs.length) H.err.draw(String(errs.length), ctx => {
+      ctx.font = `20px ${ARIAL}`; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+      const msg = errs.slice(-6).map(e => e.split('\n')[0]);
+      ctx.fillStyle = 'rgba(160,0,0,0.85)'; ctx.fillRect(0, 0, LW, 20 + msg.length * 26);
+      ctx.fillStyle = '#fff'; msg.forEach((m, i) => ctx.fillText('错误：' + m, 16, 10 + i * 26));
+    });
+    // P：帧率面板。每秒更新两次
+    H.fps.mesh.visible = this.showFps;
+    let fpsKey = '';
+    if (this.showFps) {
+      const P = this.perf, half = Math.floor(now / 500);
+      if (half !== P.fpsHalf) {
+        P.fpsHalf = half;
+        const iv = P.ren.filter(x => now - x.t < 1000).map(x => x.dt);
+        P.fpsShow = {
+          raf: P.raf.length, ren: iv.length >= 3 ? 1000 / (iv.reduce((x, y) => x + y, 0) / iv.length) : null,
+          scale: SCALE_STEPS[this.si], skip: P.skipping, cpu: P.cpu,
+          px: `${Math.round(this.W * SCALE_STEPS[this.si])}×${Math.round(this.H * SCALE_STEPS[this.si])}`,
+        };
+      }
+      const F = P.fpsShow || {};
+      fpsKey = JSON.stringify(F);
+      H.fps.draw(fpsKey, ctx => {
+        const x = 1452, y = 28, w = 440, h = 126;
+        ctx.fillStyle = 'rgba(8,8,8,0.78)'; ctx.beginPath(); ctx.roundRect(x, y, w, h, 12); ctx.fill();
+        const none = !F.skip && F.ren == null;
+        const good = F.skip || F.ren >= 50;
+        ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+        ctx.fillStyle = none ? '#aaa' : good ? '#7ee08a' : F.ren >= 30 ? '#ffd27a' : '#ff7a6a';
+        ctx.font = `bold 44px ${ARIAL}`;
+        ctx.fillText(F.skip ? '静止' : none ? '— fps' : `${Math.round(F.ren)} fps`, x + 20, y + 40);
+        ctx.fillStyle = '#ddd'; ctx.font = `20px ${CN}`;
+        ctx.fillText(F.skip ? '画面没变，不重画' : `CPU ${(F.cpu || 0).toFixed(1)} ms / 帧`, x + 200, y + 40);
+        ctx.fillText(`渲染分辨率 ${Math.round((F.scale || 1) * 100)}%　${F.px || ''}　${MSAA ? 'MSAA×4' : '无 MSAA'}`, x + 20, y + 96);
+      });
+    }
+    return tagKey + '|' + this.notes + this.auto + errs.length + '|' + this.s + this.b + '|' + fpsKey;
+  }
+}
+
+/* =========================================================================
+   启动
+   ========================================================================= */
+async function boot() {
+  try { await Promise.all([document.fonts.load(`88px ${ARIAL}`, '大模型'), document.fonts.load(`88px ${SERIF}`, '火锅')]); } catch (e) { /* 系统字体，加载失败也照样画 */ }
+  const deck = new Deck(document.getElementById('stage'));
+  try { deck.warmup(); } catch (e) { reportError(e); }
+  document.getElementById('boot').remove();
+
+  const parseHash = () => {
+    // #场-拍　#场-拍@秒数　#场-拍@end　#场-拍~转场进度(0..1)
+    const m = location.hash.match(/^#(\d+)-(\d+)(?:@([\d.]+|end)|~([\d.]+))?$/);
+    if (!m) return false;
+    if (m[4]) deck.goto(+m[1], +m[2], { transition: +m[4] });
+    else deck.goto(+m[1], +m[2], m[3] ? { at: m[3] === 'end' ? 'end' : +m[3], freeze: true } : {});
+    return true;
+  };
+  parseHash();
+  if (/[?&]notes\b/.test(location.search)) deck.notes = true;
+  addEventListener('hashchange', () => {
+    const cur = `#${deck.s + 1}-${deck.b + 1}`;
+    if (location.hash !== cur) parseHash();
+  });
+
+  addEventListener('keydown', e => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const k = e.key;
+    if (k === 'ArrowRight' || k === ' ' || k === 'PageDown' || k === 'Enter') { deck.next(); e.preventDefault(); }
+    else if (k === 'ArrowLeft' || k === 'PageUp' || k === 'Backspace') { deck.prev(); e.preventDefault(); }
+    else if (k === 'n' || k === 'N') deck.notes = !deck.notes;
+    else if (k === 'a' || k === 'A') deck.auto = !deck.auto;
+    else if (k === 'p' || k === 'P') deck.showFps = !deck.showFps;
+    else if (k === 'f' || k === 'F') {
+      if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen().catch(reportError);
+    }
+  });
+  addEventListener('pointerdown', e => { if (e.button === 0) deck.next(); });
+
+  // 鼠标不动 1.5 秒就把真光标藏起来，免得和画面里的假光标打架
+  let idleTimer = 0;
+  addEventListener('pointermove', () => {
+    document.body.classList.remove('idle');
+    clearTimeout(idleTimer); idleTimer = setTimeout(() => document.body.classList.add('idle'), 1500);
+  });
+  document.body.classList.add('idle');
+
+  window.__deck = {
+    next: () => deck.next(), prev: () => deck.prev(),
+    goto: (s, b, opts) => deck.goto(s, b, opts), info: () => deck.info(),
+  };
+  deck.frame();
+}
+boot().catch(reportError);
+</script>
+</body>
+</html>

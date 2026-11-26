@@ -1,0 +1,21 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "xiaowang-skills",
+  "description": "AI说书人小旺的开源 Claude Code skills。",
+  "owner": {
+    "name": "codemeloooooo"
+  },
+  "plugins": [
+    {
+      "name": "cinematic-ppt",
+      "description": "把演讲主题和素材做成电影感的全屏 3D 演示：写分镜、一场一场做、截图自查、真显卡测帧率并优化。",
+      "source": "./",
+      "strict": false,
+      "skills": [
+        "./skills/cinematic-ppt"
+      ],
+      "category": "productivity",
+      "version": "0.1.0"
+    }
+  ]
+}
