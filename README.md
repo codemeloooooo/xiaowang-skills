@@ -5,6 +5,7 @@ AI说书人小旺开源的 [Claude Code](https://claude.com/claude-code) skills�
 | Skill | 做什么 |
 |---|---|
 | [cinematic-ppt](skills/cinematic-ppt) | 把演讲主题做成电影感的全屏 3D 演示 |
+| [twin-start](skills/twin-start) | 从零做一个飞书数字分身：替你起草回复，你说「行」才用你的号发 |
 
 ## 安装
 
@@ -13,6 +14,7 @@ AI说书人小旺开源的 [Claude Code](https://claude.com/claude-code) skills�
 ```
 /plugin marketplace add codemeloooooo/xiaowang-skills
 /plugin install cinematic-ppt@xiaowang-skills
+/plugin install twin-start@xiaowang-skills
 ```
 
 方式二，只复制需要的 skill 目录：
@@ -66,12 +68,51 @@ skills/cinematic-ppt/
 
 ---
 
+## twin-start
+
+数字分身教程第 2 期配套的 skill。做完以后，你电脑上跑着一个自己的飞书分身：
+
+- **消息过滤**：私聊你、@你、回复你、你说过话的话题，它直接接过来；群里没点你名的，照你给的规则让 AI 判断，闲聊不理。
+- **放权**：每个群你定放多少权，只提醒不回，写好等你点头，或者直接回。
+- **代发记录**：它用你的号发出去的每一句，都记在 `代发记录.md`。
+
+草稿发到一个只有你自己的飞书群「分身工作台」，回「行」就发，直接说怎么改它就改，回「不回」就算了。
+
+**需要**：Node 22 以上，Claude Code，飞书账号。lark-cli（飞书官方命令行）没装的话 skill 会带你装，建飞书应用、扫码授权也会一步步带着做。
+
+**用法**：在一个空文件夹里打开 Claude Code，说：
+
+> 用 twin-start 帮我做一个数字分身
+
+它会查环境、在你的飞书里建工作台和测试群，然后只问你工作上的事：做什么工作，要它注意哪几个群，群里哪些话算跟你有关，每个群放多少权，平时怎么说话（它会先翻你最近的消息自己总结）。最后跑自检：机器人在测试群里 @你，草稿到工作台，替你回「行」，消息发出去，记进代发记录，四项全过才算做成。
+
+**里面有什么**：
+
+```
+skills/twin-start/
+├── SKILL.md                  流程
+├── references/
+│   ├── feishu-setup.md       建飞书应用、授权、机器人权限
+│   └── questions.md          要问你的五件事和例子
+└── assets/twin/              分身的完整代码，复制到你的项目里
+    ├── twin.mjs              主循环
+    ├── lib/                  消息过滤、发出口和代发记录、工作台、飞书和 Claude 的封装
+    ├── prompts/              判断、起草、改稿三段提示词
+    └── selfcheck.mjs         自检
+```
+
+后面几期的 twin-* skill 都接着这个项目往上加：回复前先翻聊天记录和文档，同一件事的几条消息并成一个任务，缺东西自己去问同事，经验你点头了才记。
+
+---
+
 ## English
 
 Open-source Claude Code skills by 小旺 (AI说书人小旺).
 
 - **cinematic-ppt** — turns a talk topic and its material into a cinematic, full-screen three.js presentation: one beat per keypress, physical metaphors instead of charts, object-based transitions, speaker notes, 60 fps at 2× pixels. You give the topic and your reactions; the skill handles the storyboard, scene-by-scene building with screenshot self-review, and real-GPU performance tuning. Requires Node 22+ and Google Chrome.
 
-Install: `/plugin marketplace add codemeloooooo/xiaowang-skills`, then `/plugin install cinematic-ppt@xiaowang-skills`; or copy a folder from `skills/` into `~/.claude/skills/`.
+- **twin-start** — builds your own Feishu (Lark) digital twin from scratch, episode 2 of the 小旺 digital-twin tutorial. A small Node process on your machine watches the chats you pick, drafts replies to messages that concern you (DMs, @mentions, replies to you, threads you joined, plus group messages matching rules you give), posts the drafts to a private "workbench" group, and sends them as you only after you reply "行". Every message sent on your behalf is logged. Uses the official lark-cli and your local `claude -p`. Requires Node 22+, Claude Code and a Feishu account.
+
+Install: `/plugin marketplace add codemeloooooo/xiaowang-skills`, then `/plugin install <skill>@xiaowang-skills`; or copy a folder from `skills/` into `~/.claude/skills/`.
 
 MIT License.

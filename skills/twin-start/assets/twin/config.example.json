@@ -1,0 +1,19 @@
+{
+  "owner": {
+    "name": "小周",
+    "about": "电商公司客服组长，负责售后退款和 VIP 客户，平时最常被同事问订单进度和退款规则打断。"
+  },
+  "workbench": { "chatId": "oc_工作台群的id" },
+  "groups": [
+    { "chatId": "oc_xxx", "name": "售后协调群", "mode": "draft" },
+    { "chatId": "oc_yyy", "name": "公司大群", "mode": "watch" },
+    { "chatId": "oc_zzz", "name": "分身测试群", "mode": "draft", "test": true }
+  ],
+  "privateChats": { "mode": "draft", "recent": 10 },
+  "relevance": [
+    "提到退款、退货、售后的",
+    "提到 VIP 客户或者客户投诉的",
+    "在问谁来处理某个订单的"
+  ],
+  "pollSeconds": 20
+}
