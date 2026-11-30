@@ -1,15 +1,20 @@
 // 读写飞书全走官方 lark-cli，身份固定是你本人（--as user）。
 // 分身发出去的消息就是你本人发的，同事看不出区别，所以「发」只能从 outbox.mjs 走。
 import { execFile } from "node:child_process";
+import { delimiter, dirname } from "node:path";
 
-const LARK = process.env.TWIN_LARK_CLI || "lark-cli";
+// 装机时把 lark-cli 的绝对路径写进 config.json（bins.larkCli），由入口设到这个环境变量：
+// 分身 agent 在 Multica 里跑时 PATH 不一定带着它。
+const LARK = () => process.env.TWIN_LARK_CLI || "lark-cli";
+// lark-cli 本身是个 node 脚本。Multica 起 agent 时 PATH 里不一定有 node，把正在跑的这个 node 补进去。
+const ENV = () => ({ ...process.env, PATH: [dirname(process.execPath), process.env.PATH].join(delimiter) });
 
 export class FeishuError extends Error {}
 
 export function lark(args, { as = "user", timeoutMs = 60_000 } = {}) {
   const full = [...args, "--as", as, "--format", "json"];
   return new Promise((resolve, reject) => {
-    execFile(LARK, full, { timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024 }, (error, stdout, stderr) => {
+    execFile(LARK(), full, { timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024, env: ENV() }, (error, stdout, stderr) => {
       let body = null;
       try { body = JSON.parse(stdout); } catch { /* 下面统一报错 */ }
       if (body?.ok) return resolve(body.data ?? {});
@@ -26,7 +31,7 @@ export function lark(args, { as = "user", timeoutMs = 60_000 } = {}) {
 /** 你是谁：open_id、名字，以及这个飞书应用（机器人）的 app_id。 */
 export async function whoAmI() {
   const out = await new Promise((resolve, reject) => {
-    execFile(LARK, ["auth", "status"], { timeout: 30_000 }, (error, stdout) => {
+    execFile(LARK(), ["auth", "status"], { timeout: 30_000, env: ENV() }, (error, stdout) => {
       try { resolve(JSON.parse(stdout)); } catch { reject(new FeishuError(`读不到 lark-cli 登录状态：${error?.message || stdout}`)); }
     });
   });

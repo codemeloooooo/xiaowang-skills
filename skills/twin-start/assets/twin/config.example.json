@@ -15,5 +15,16 @@
     "提到 VIP 客户或者客户投诉的",
     "在问谁来处理某个订单的"
   ],
+  "multica": {
+    "workspaceId": "Multica 工作区 id",
+    "profile": "",
+    "runtimeId": "",
+    "agentId": ""
+  },
+  "bins": {
+    "larkCli": "/绝对路径/lark-cli",
+    "multica": "/绝对路径/multica",
+    "claude": "/绝对路径/claude"
+  },
   "pollSeconds": 20
 }

@@ -1,15 +1,16 @@
-// 判断和起草靠你本机的 Claude Code：每次判断或起草都起一个 claude -p，用完就走。
+// 消息过滤里「群里没点你名的算不算跟你有关」，靠本机的 Claude Code 判断：每次起一个 claude -p，用完就走。
+// 起草不在这里，起草是 Multica 里的分身 agent 干的。
 // 不给它任何工具（--tools ""），它只读我们塞进去的文字、只回文字，碰不到你的文件和飞书。
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 
-const CLAUDE = process.env.TWIN_CLAUDE_CLI || "claude";
+const CLAUDE = () => process.env.TWIN_CLAUDE_CLI || "claude";
 
 export function ask(prompt, { model, timeoutMs = 180_000 } = {}) {
   const args = ["-p", "--tools", "", "--output-format", "text", "--no-session-persistence"];
   if (model) args.push("--model", model);
   return new Promise((resolve, reject) => {
-    const child = spawn(CLAUDE, args, { stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(CLAUDE(), args, { stdio: ["pipe", "pipe", "pipe"] });
     let out = "";
     let err = "";
     const timer = setTimeout(() => { child.kill("SIGTERM"); reject(new Error("claude -p 超时")); }, timeoutMs);

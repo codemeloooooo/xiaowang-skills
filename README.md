@@ -73,18 +73,19 @@ skills/cinematic-ppt/
 数字分身教程第 2 期配套的 skill。做完以后，你电脑上跑着一个自己的飞书分身：
 
 - **消息过滤**：私聊你、@你、回复你、你说过话的话题，它直接接过来；群里没点你名的，照你给的规则让 AI 判断，闲聊不理。
+- **任务单**：每条跟你有关的消息在 [Multica](https://multica.ai) 开一张任务单，派给跑在你电脑 Claude Code 上的分身 agent，看板上一眼看清每件事走到哪了。
 - **放权**：每个群你定放多少权，只提醒不回，写好等你点头，或者直接回。
-- **代发记录**：它用你的号发出去的每一句，都记在 `代发记录.md`。
+- **代发记录**：它用你的号发出去的每一句，都记在 `代发记录.md`，每行带着任务单号。
 
-草稿发到一个只有你自己的飞书群「分身工作台」，回「行」就发，直接说怎么改它就改，回「不回」就算了。
+草稿贴在任务单里，也同步到一个只有你自己的飞书群「分身工作台」。在哪边回都行：「行」就发，直接说怎么改它就改，「不回」就算了。
 
-**需要**：Node 22 以上，Claude Code，飞书账号。lark-cli（飞书官方命令行）没装的话 skill 会带你装，建飞书应用、扫码授权也会一步步带着做。
+**需要**：Node 22 以上，Claude Code，飞书账号，Multica 账号（免费注册）。lark-cli（飞书官方命令行）和 Multica CLI 没装的话 skill 会带你装，建飞书应用、扫码授权、登录 Multica 也会一步步带着做。
 
 **用法**：在一个空文件夹里打开 Claude Code，说：
 
 > 用 twin-start 帮我做一个数字分身
 
-它会查环境、在你的飞书里建工作台和测试群，然后只问你工作上的事：做什么工作，要它注意哪几个群，群里哪些话算跟你有关，每个群放多少权，平时怎么说话（它会先翻你最近的消息自己总结）。最后跑自检：机器人在测试群里 @你，草稿到工作台，替你回「行」，消息发出去，记进代发记录，四项全过才算做成。
+它会查环境、在你的飞书里建工作台和测试群，然后只问你工作上的事：做什么工作，要它注意哪几个群，群里哪些话算跟你有关，每个群放多少权，平时怎么说话（它会先翻你最近的消息自己总结）。接着在 Multica 建好你的分身 agent，最后跑自检：机器人在测试群里 @你，开出任务单，分身写好草稿同步到工作台，替你回「行」，消息发出去，记进代发记录，五项全过才算做成。
 
 **里面有什么**：
 
@@ -93,11 +94,14 @@ skills/twin-start/
 ├── SKILL.md                  流程
 ├── references/
 │   ├── feishu-setup.md       建飞书应用、授权、机器人权限
+│   ├── multica-setup.md      装 Multica、登录、让本机 Claude Code 接单
 │   └── questions.md          要问你的五件事和例子
 └── assets/twin/              分身的完整代码，复制到你的项目里
-    ├── twin.mjs              主循环
-    ├── lib/                  消息过滤、发出口和代发记录、工作台、飞书和 Claude 的封装
-    ├── prompts/              判断、起草、改稿三段提示词
+    ├── twin.mjs              主程序：拉飞书、消息过滤、开任务单
+    ├── tool.mjs              分身 agent 用的 draft、send、cancel
+    ├── setup-agent.mjs       在 Multica 建分身 agent
+    ├── lib/                  发出口和代发记录、飞书、Multica、Claude 的封装
+    ├── prompts/              判断规则和分身 agent 的说明
     └── selfcheck.mjs         自检
 ```
 
@@ -111,7 +115,7 @@ Open-source Claude Code skills by 小旺 (AI说书人小旺).
 
 - **cinematic-ppt** — turns a talk topic and its material into a cinematic, full-screen three.js presentation: one beat per keypress, physical metaphors instead of charts, object-based transitions, speaker notes, 60 fps at 2× pixels. You give the topic and your reactions; the skill handles the storyboard, scene-by-scene building with screenshot self-review, and real-GPU performance tuning. Requires Node 22+ and Google Chrome.
 
-- **twin-start** — builds your own Feishu (Lark) digital twin from scratch, episode 2 of the 小旺 digital-twin tutorial. A small Node process on your machine watches the chats you pick, drafts replies to messages that concern you (DMs, @mentions, replies to you, threads you joined, plus group messages matching rules you give), posts the drafts to a private "workbench" group, and sends them as you only after you reply "行". Every message sent on your behalf is logged. Uses the official lark-cli and your local `claude -p`. Requires Node 22+, Claude Code and a Feishu account.
+- **twin-start** — builds your own Feishu (Lark) digital twin from scratch, episode 2 of the 小旺 digital-twin tutorial. A small Node process on your machine watches the chats you pick, drafts replies to messages that concern you (DMs, @mentions, replies to you, threads you joined, plus group messages matching rules you give), opens a Multica issue for each one and assigns it to a twin agent running on your local Claude Code; the agent drafts the reply in the issue and mirrors it to a private "workbench" group, and sends it as you only after you reply "行" in either place. Every message sent on your behalf is logged. Uses the official lark-cli, Multica and your local Claude Code. Requires Node 22+, Claude Code, a Feishu account and a Multica account.
 
 Install: `/plugin marketplace add codemeloooooo/xiaowang-skills`, then `/plugin install <skill>@xiaowang-skills`; or copy a folder from `skills/` into `~/.claude/skills/`.
 

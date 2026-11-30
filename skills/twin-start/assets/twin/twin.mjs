@@ -1,23 +1,21 @@
 #!/usr/bin/env node
-// 数字分身主程序：隔一会儿拉一次飞书，跟你有关的消息起草回复发到工作台，
-// 你点头了再以你的名义发出去，发过的都记在 代发记录.md。
+// 数字分身主程序：隔一会儿拉一次飞书，跟你有关的消息在 Multica 开一张任务单派给你的分身 agent；
+// agent 写好草稿贴到任务单，也同步到你的飞书工作台；你在任意一边回「行」，它才以你的名义发出去。
 //
 //   node twin.mjs        一直跑
 //   node twin.mjs once   只跑一轮（调试用）
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { askJson, fill } from "./lib/brain.mjs";
 import { getMessages, listChats, listMessages, listThread, whoAmI } from "./lib/feishu.mjs";
 import { byCoordinates, judgeByRules, repliesToMe } from "./lib/filter.mjs";
-import { modeLabel, postToWorkbench, sendAsMe } from "./lib/outbox.mjs";
-import { State } from "./lib/state.mjs";
-import { draftCard, handleOwnerMessage, sentCard, watchCard } from "./lib/workbench.mjs";
+import { comment, createIssue } from "./lib/multica.mjs";
+import { modeLabel, postToWorkbench } from "./lib/outbox.mjs";
+import { State, Tasks } from "./lib/store.mjs";
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
-const PROMPTS = join(ROOT, "prompts");
-const LOG_PATH = join(ROOT, "代发记录.md");
-const PID_PATH = join(ROOT, "data", "twin.pid");
+const DATA = join(ROOT, "data");
+const PID_PATH = join(DATA, "twin.pid");
 
 export function log(line) {
   const time = new Date().toLocaleTimeString("zh-CN", { hour12: false });
@@ -26,10 +24,10 @@ export function log(line) {
 
 export async function createTwin() {
   const config = JSON.parse(readFileSync(join(ROOT, "config.json"), "utf8"));
-  const persona = readFileSync(join(ROOT, "persona.md"), "utf8");
+  if (config.bins?.larkCli) process.env.TWIN_LARK_CLI = config.bins.larkCli;
+  if (config.bins?.claude) process.env.TWIN_CLAUDE_CLI = config.bins.claude;
   const me = await whoAmI();
-  const state = new State(join(ROOT, "data", "state.json"));
-  const ctx = { config, persona, me, state, promptsDir: PROMPTS, logPath: LOG_PATH, log };
+  const ctx = { config, me, state: new State(DATA), tasks: new Tasks(DATA), promptsDir: join(ROOT, "prompts"), log };
   return { ctx, round: () => round(ctx) };
 }
 
@@ -53,8 +51,7 @@ async function watchedChats({ config }) {
   for (const g of config.groups) chats.push({ id: g.chatId, name: g.name, kind: "group", mode: g.mode });
   const p2pMode = config.privateChats?.mode || "off";
   if (p2pMode !== "off") {
-    const p2p = await listChats({ types: ["p2p"], limit: config.privateChats.recent || 10 });
-    for (const c of p2p) {
+    for (const c of await listChats({ types: ["p2p"], limit: config.privateChats.recent || 10 })) {
       if (c.p2p_target_type !== "user") continue; // 跟机器人的私聊不算
       chats.push({ id: c.chat_id, name: `私聊·${c.name}`, kind: "p2p", mode: p2pMode });
     }
@@ -63,25 +60,22 @@ async function watchedChats({ config }) {
 }
 
 async function pollChat(chat, ctx) {
-  const { state, me } = ctx;
+  const { state, me, tasks } = ctx;
   const polledAt = new Date().toISOString();
   const messages = (await listMessages(chat.id, sinceFor(chat.id, state))).filter((m) => !state.data.seen[m.message_id]);
+  const twinSent = tasks.sentIds();
 
   const incoming = [];
   for (const m of messages) {
     if (m.thread_id) state.touchThread(m.thread_id, chat.id);
-    if (state.data.twinSent[m.message_id]) { state.firstTime(m.message_id); continue; } // 分身自己发的
-    if (m.sender?.id === me.openId && chat.kind !== "workbench") {
-      state.markMine(m.message_id, m.thread_id, chat.id); // 你在别处说的话，记下来
-      state.firstTime(m.message_id);
-      continue;
-    }
+    state.firstTime(m.message_id);
+    if (twinSent.has(m.message_id)) continue; // 分身自己发到工作台的
     if (chat.kind === "workbench") {
-      state.firstTime(m.message_id);
-      if (m.sender?.id !== me.openId) continue;
-      await safely(() => handleOwnerMessage(m, ctx), "处理你在工作台说的话", ctx); // 你打的字，是给分身的话
+      if (m.sender?.id === me.openId) await safely(() => fromWorkbench(m, ctx), "转你在工作台说的话", ctx);
       continue;
     }
+    if (m.sender?.id === me.openId) { state.markMine(m.message_id, m.thread_id, chat.id); continue; } // 你自己（或分身代你）说的
+    delete state.data.seen[m.message_id]; // 下面处理完才算看过，AI 判断失败下一轮重来
     incoming.push(m);
   }
   if (incoming.length) await handleIncoming(incoming, chat, ctx);
@@ -105,63 +99,83 @@ async function handleIncoming(messages, chat, ctx) {
     if (v.relevant === null) ask.push(m);
     else verdicts.set(m.message_id, v);
   }
-  // AI 判断失败会直接抛出去：这批消息都没标成看过，下一轮重来。
   const hits = await judgeByRules(ask, { config: ctx.config, chat, promptsDir: ctx.promptsDir });
-  for (const m of ask) {
-    verdicts.set(m.message_id, { relevant: hits.has(m.message_id), why: hits.get(m.message_id) || "按你的规则跟你无关" });
-  }
+  for (const m of ask) verdicts.set(m.message_id, { relevant: hits.has(m.message_id), why: hits.get(m.message_id) || "按你的规则跟你无关" });
 
   for (const m of messages) {
     const { relevant, why } = verdicts.get(m.message_id);
     state.firstTime(m.message_id);
-    const head = `「${chat.name}」${m.sender?.name || "?"}：${short(m.content)}`;
+    const head = `「${chat.name}」${m.sender?.name || "?"}：${short(m.content, 40)}`;
     if (!relevant) { log(`${head} → 跳过（${why}）`); continue; }
     if (m.thread_id) state.touchThread(m.thread_id, chat.id, true);
-    log(`${head} → 跟你有关（${why}），${modeLabel(chat.mode)}`);
-    await safely(() => act(m, chat, why, ctx), `处理「${chat.name}」${m.sender?.name || ""}那条`, ctx);
+    await safely(() => openTask(m, chat, why, ctx), `给「${chat.name}」${m.sender?.name || ""}那条开任务单`, ctx);
   }
 }
 
-async function act(m, chat, why, ctx) {
-  const { state, config } = ctx;
-  const base = { chatId: chat.id, chatName: chat.name, mode: chat.mode, source: m, why };
-  if (chat.mode === "watch") {
-    const d = state.newDraft({ ...base, status: "seen" });
-    await postToWorkbench(watchCard(d), ctx);
-    return;
+/** 一条跟你有关的消息 = 一张 Multica 任务单。只提醒的会话不派给 agent，留在看板上给你自己看。 */
+async function openTask(m, chat, why, ctx) {
+  const { config, tasks } = ctx;
+  const sender = m.sender?.name || "?";
+  const context = await contextFor(m);
+  const command = `${config.bins?.node || "node"} ${join(ROOT, "tool.mjs")}`;
+  const description = [
+    `飞书「${chat.name}」里 ${sender} 发来一条消息，要你替主人起草回复。`,
+    "",
+    `- 跟主人有关的原因：${why}`,
+    `- 放权：${modeLabel(chat.mode)}`,
+    `- 上下文：${context}`,
+    "",
+    "原话：",
+    `> ${String(m.content).replace(/\n/g, "\n> ")}`,
+    "",
+    `工具：\`${command} draft <本单号> --text "草稿" --note "备注"\`，\`${command} send <本单号>\`，\`${command} cancel <本单号>\`。`,
+  ].join("\n");
+  const watch = chat.mode === "watch";
+  const issue = await createIssue({
+    title: `${chat.name} · ${sender}：${short(m.content, 30)}`,
+    description,
+    assigneeId: watch ? null : config.multica.agentId,
+  }, { config });
+  const identifier = issue.identifier || issue.issue?.identifier;
+  const task = tasks.put({
+    identifier, issueId: issue.id || issue.issue?.id, chatId: chat.id, chatName: chat.name, mode: chat.mode,
+    source: m, why, status: watch ? "watch" : "drafting", createdAt: Date.now(),
+  });
+  if (watch) {
+    await postToWorkbench(`${identifier} ${chat.name} · ${sender}（${why}）\n「${m.content}」\n\n这个会话只提醒不回，你自己看一眼。`, ctx);
   }
-  const written = await askJson(fill(`${ctx.promptsDir}/draft.md`, {
-    persona: ctx.persona,
-    chat: chat.name,
-    sender: m.sender?.name || "?",
-    why,
-    context: await contextFor(m),
-    message: m.content,
-  }), { model: config.model });
-  const d = state.newDraft({ ...base, reply: String(written.reply || "").trim(), note: written.note || "" });
-
-  if (chat.mode === "auto" && d.reply) {
-    await sendAsMe(d, "直接回", { state, logPath: ctx.logPath });
-    d.status = "sent";
-    await postToWorkbench(sentCard(d), ctx);
-    log(`#${d.no} 已直接代你回复`);
-    return;
-  }
-  const card = await postToWorkbench(draftCard(d), ctx);
-  d.cardIds = [card.message_id];
-  log(`#${d.no} 草稿发到工作台，等你点头`);
+  log(`「${chat.name}」${sender}：${short(m.content, 30)} → 跟你有关（${why}），开了任务单 ${task.identifier}，${watch ? "只提醒" : "派给分身起草"}`);
 }
 
 /** 02 期只带上「这条在回复哪句」。翻聊天记录和文档是下一期（twin-context）的事。 */
 async function contextFor(m) {
   if (!m.reply_to) return "（无）";
   const [parent] = await getMessages([m.reply_to]).catch(() => []);
-  return parent ? `这条是在回复 ${parent.sender?.name || "?"} 的：「${parent.content}」` : "（无）";
+  return parent ? `这条在回复 ${parent.sender?.name || "?"} 的「${parent.content}」` : "（无）";
+}
+
+/** 你在工作台打的字，原样转到对应任务单的评论里，你的评论会叫醒分身 agent。 */
+async function fromWorkbench(m, ctx) {
+  const { tasks, config } = ctx;
+  const text = String(m.content || "").trim();
+  const pending = tasks.pending();
+  const ref = text.match(/^#?([A-Za-z]+-\d+)\s*/);
+  const target = tasks.byCard(m.reply_to) || (ref && tasks.get(ref[1])) || (pending.length === 1 ? pending[0] : null);
+  if (!target) {
+    const hint = pending.length
+      ? `有 ${pending.length} 条草稿在等你：${pending.map((t) => t.identifier).join("、")}。引用那张卡片回复，或者开头写单号，比如「${pending[0].identifier} 行」。`
+      : "现在没有等你点头的草稿。";
+    await postToWorkbench(hint, ctx);
+    return;
+  }
+  const body = ref && !tasks.byCard(m.reply_to) ? text.slice(ref[0].length) : text;
+  await comment(target.identifier, body, { config });
+  log(`工作台「${short(body, 20)}」→ 转到 ${target.identifier}`);
 }
 
 /** 你说过话的话题，新回复不一定出现在群消息流里，单独拉。 */
 async function pollThreads(chats, ctx) {
-  const { state, me } = ctx;
+  const { state, me, tasks } = ctx;
   const byId = new Map(chats.filter((c) => c.kind !== "workbench").map((c) => [c.id, c]));
   const startedAt = new Date(state.data.startedAt).getTime();
   const recent = Object.entries(state.data.threads)
@@ -169,12 +183,10 @@ async function pollThreads(chats, ctx) {
     .sort((a, b) => b[1].lastSeen - a[1].lastSeen)
     .slice(0, 20);
   for (const [threadId, t] of recent) {
-    const msgs = (await listThread(threadId))
-      .filter((m) => !state.data.seen[m.message_id])
-      .filter((m) => new Date(String(m.create_time).replace(" ", "T")).getTime() >= startedAt - 60_000);
     const fresh = [];
-    for (const m of msgs) {
-      if (state.data.twinSent[m.message_id]) { state.firstTime(m.message_id); continue; }
+    for (const m of await listThread(threadId)) {
+      if (state.data.seen[m.message_id]) continue;
+      if (new Date(String(m.create_time).replace(" ", "T")).getTime() < startedAt - 60_000) continue;
       if (m.sender?.id === me.openId) { state.markMine(m.message_id, threadId, t.chatId); state.firstTime(m.message_id); continue; }
       fresh.push({ ...m, thread_id: m.thread_id || threadId });
     }
@@ -192,9 +204,9 @@ async function safely(fn, what, ctx) {
   }
 }
 
-function short(text) {
+function short(text, n) {
   const s = String(text || "").replace(/\s+/g, " ");
-  return s.length > 40 ? `${s.slice(0, 40)}…` : s;
+  return s.length > n ? `${s.slice(0, n)}…` : s;
 }
 
 async function main() {
@@ -207,7 +219,7 @@ async function main() {
   const p2p = (ctx.config.privateChats?.mode || "off") !== "off" ? " + 私聊" : "";
   log(`分身上岗：${ctx.me.name}，工作台 + ${ctx.config.groups.length} 个群${p2p}，每 ${ctx.config.pollSeconds || 20} 秒看一次`);
   if (once) { await runRound(); return; }
-  mkdirSync(dirname(PID_PATH), { recursive: true });
+  mkdirSync(DATA, { recursive: true });
   writeFileSync(PID_PATH, String(process.pid));
   const stop = () => { try { unlinkSync(PID_PATH); } catch { /* 已经没了 */ } process.exit(0); };
   process.on("SIGINT", stop);

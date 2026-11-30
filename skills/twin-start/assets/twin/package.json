@@ -2,11 +2,14 @@
   "name": "my-digital-twin",
   "private": true,
   "type": "module",
-  "description": "我的数字分身：注意着飞书，跟我有关的消息起草回复，我点头了再以我的名义发出去。",
-  "engines": { "node": ">=22" },
+  "description": "我的数字分身：注意着飞书，跟我有关的消息在 Multica 开任务单让分身起草，我点头了再以我的名义发出去。",
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "start": "node twin.mjs",
     "once": "node twin.mjs once",
+    "setup-agent": "node setup-agent.mjs",
     "selfcheck": "node selfcheck.mjs"
   }
 }

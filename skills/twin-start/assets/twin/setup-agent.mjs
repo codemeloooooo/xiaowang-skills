@@ -1,0 +1,56 @@
+#!/usr/bin/env node
+// 在 Multica 里建（或更新）你的分身 agent：跑在本机 Claude Code 上，说明照 prompts/agent.md 填好。
+// 建完把 agentId 和本机 node 的路径写回 config.json。改了 prompts/agent.md 再跑一次就更新。
+import { readFileSync, writeFileSync } from "node:fs";
+import { hostname } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { fill } from "./lib/brain.mjs";
+import { multica } from "./lib/multica.mjs";
+
+const ROOT = dirname(fileURLToPath(import.meta.url));
+const CONFIG = join(ROOT, "config.json");
+const config = JSON.parse(readFileSync(CONFIG, "utf8"));
+config.bins = { ...config.bins, node: process.execPath };
+const ctx = { config };
+
+const instructions = fill(join(ROOT, "prompts", "agent.md"), { owner: config.owner.name, root: ROOT, node: process.execPath });
+
+let runtimeId = config.multica.runtimeId;
+if (!runtimeId) {
+  const out = await multica(["runtime", "list"], ctx);
+  const list = Array.isArray(out) ? out : out.runtimes || [];
+  const claude = list.filter((r) => r.provider === "claude" && r.status === "online");
+  const here = claude.find((r) => String(r.name).includes(hostname().split(".")[0])) || claude[0];
+  if (!here) {
+    console.error("Multica 里没找到在线的 Claude Code runtime：确认 Multica 的 daemon 在跑（multica daemon start），本机 claude 能用。");
+    process.exit(1);
+  }
+  runtimeId = here.id;
+  config.multica.runtimeId = runtimeId;
+  console.log(`用这台电脑上的 Claude Code：${here.name}`);
+}
+
+const name = `${config.owner.name}的分身`;
+if (!config.multica.agentId) {
+  // 重做一遍分身时工作区里已经有同名的，接着用它，只换说明。
+  const out = await multica(["agent", "list"], ctx);
+  const same = (Array.isArray(out) ? out : out.agents || []).find((a) => a.name === name);
+  if (same) { config.multica.agentId = same.id; console.log(`工作区里已经有「${name}」，接着用它。`); }
+}
+
+if (config.multica.agentId) {
+  await multica(["agent", "update", config.multica.agentId, "--instructions", instructions], ctx);
+  console.log("分身 agent 的说明更新好了。");
+} else {
+  const agent = await multica(["agent", "create",
+    "--name", name,
+    "--description", `替${config.owner.name}起草飞书回复，他点头了才用他的号发。`,
+    "--runtime-id", runtimeId,
+    "--instructions", instructions,
+    "--max-concurrent-tasks", "3",
+  ], ctx);
+  config.multica.agentId = agent.id || agent.agent?.id;
+  console.log(`建好了 agent：${name}`);
+}
+writeFileSync(CONFIG, `${JSON.stringify(config, null, 2)}\n`);
