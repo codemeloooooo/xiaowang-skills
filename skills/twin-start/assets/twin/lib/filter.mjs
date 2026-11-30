@@ -36,7 +36,7 @@ export async function judgeByRules(msgs, { config, chat, promptsDir }) {
     chat: chat.name,
     messages: lines.join("\n"),
   });
-  const verdict = await askJson(prompt, { model: config.model });
+  const verdict = await askJson(prompt);
   const hits = new Map();
   for (const item of verdict.relevant || []) {
     if (msgs.some((m) => m.message_id === item.id)) hits.set(item.id, item.why || "跟你有关");

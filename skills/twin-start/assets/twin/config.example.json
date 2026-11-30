@@ -21,10 +21,14 @@
     "runtimeId": "",
     "agentId": ""
   },
+  "agent": {
+    "name": "Codex",
+    "provider": "codex",
+    "ask": ["/绝对路径/codex", "exec", "--skip-git-repo-check", "--sandbox", "read-only", "--ephemeral", "-"]
+  },
   "bins": {
     "larkCli": "/绝对路径/lark-cli",
-    "multica": "/绝对路径/multica",
-    "claude": "/绝对路径/claude"
+    "multica": "/绝对路径/multica"
   },
   "pollSeconds": 20
 }

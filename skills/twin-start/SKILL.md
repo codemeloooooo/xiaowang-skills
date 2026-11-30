@@ -1,6 +1,7 @@
 ---
 name: twin-start
-description: 从零做一个自己的飞书数字分身：本机常驻程序注意着你选的飞书群和私聊，跟你有关的消息（私聊你、@你、回复你、你说过话的话题、按你给的规则判断相关的群消息）在 Multica 开一张任务单，派给跑在你本机 Claude Code 上的分身 agent 起草回复；草稿贴在任务单里，也同步到你的飞书工作台，你在任意一边说「行」它才以你本人的名义发出去，发过的都记在代发记录里。用户说「做数字分身」「做个飞书分身」「帮我盯飞书消息」「替我回飞书」「twin-start」，或者跟着小旺数字分身教程第 2 期做时使用。后面几期的 twin-* skill 都接着这个项目往上加。
+description: 从零做一个自己的飞书数字分身：本机常驻程序注意着你选的飞书群和私聊，跟你有关的消息（私聊你、@你、回复你、你说过话的话题、按你给的规则判断相关的群消息）在 Multica 开一张任务单，派给跑在你本机 AI Agent 上的分身起草回复；草稿贴在任务单里，也同步到你的飞书工作台，你在任意一边说「行」它才以你本人的名义发出去，发过的都记在代发记录里。用户说「做数字分身」「做个飞书分身」「帮我注意飞书消息」「替我回飞书」「twin-start」，或者跟着小旺数字分身教程第 2 期做时使用。后面几期的 twin-* skill 都接着这个项目往上加。
+compatibility: 需要 Node 22 以上、飞书账号、Multica 账号，和一个能在命令行一次性问答的 AI Agent（Claude Code、Codex 等，就是装这个 skill 的那个）。
 ---
 
 # twin-start：做出你的第一个数字分身
@@ -15,8 +16,8 @@ description: 从零做一个自己的飞书数字分身：本机常驻程序注�
 框架是定死的，不要问用户技术选择：
 
 - 一个 Node 主程序隔 20 秒拉一次飞书，读写飞书全走官方 `lark-cli`，身份用 `--as user`，所以分身发的消息就是用户本人发的。
-- 群里没点名的消息算不算跟他有关，主程序用本机 `claude -p` 判断。
-- 任务管理和调度用 Multica：分身 agent 跑在他本机的 Claude Code 上，起草、改稿、发都在任务单里进行。
+- 群里没点名的消息算不算跟他有关，主程序问他本机的 AI Agent，也就是正在照这个 skill 做事的你。调用方式写在 `config.json` 的 `agent`，见 `references/agents.md`。
+- 任务管理和调度用 Multica：分身 agent 跑在他本机同一个 AI Agent 上，起草、改稿、发都在任务单里进行。
 - agent 只能通过项目里的 `tool.mjs` 碰飞书，发消息前它会去任务单里找他点头的评论，没有就不发。
 - 只有他自己的飞书群「工作台」同步草稿卡，他在手机上回「行」就会转成任务单评论。
 
@@ -29,16 +30,16 @@ description: 从零做一个自己的飞书数字分身：本机常驻程序注�
 依次确认，缺什么带他装什么，装好一个再看下一个：
 
 - Node 22 以上：`node -v`。
-- Claude Code 能用 `claude -p`：跑 `echo 回我一个字：好 | claude -p --tools ""`，有回答就行。
+- 你自己能在命令行一次性问答：读 `references/agents.md`，认出你是哪个 Agent，记下 `agent` 的三项，第 2 步填进 config。
 - lark-cli：`lark-cli --version`，没有就 `npm i -g @larksuite/cli`。
 - 飞书应用和登录：`lark-cli auth status`。没配应用、没登录、或者缺消息相关的权限，读 `references/feishu-setup.md` 带他做完。最后 `identities.user` 和 `identities.bot` 都要是 ready（分身以他名义读写；自检时机器人扮同事）。
-- Multica：`multica version`、`multica auth status`、`multica runtime list` 里有一条在线的 claude。缺哪样读 `references/multica-setup.md` 带他做完。
+- Multica：`multica version`、`multica auth status`、`multica runtime list` 里有一条在线的、`provider` 对得上你这个 Agent 的。缺哪样读 `references/multica-setup.md` 带他做完。
 
 ### 2. 建项目
 
 在当前目录建一个 `my-twin/`（目录已经有了就问他是接着用还是重做），把本 skill 的 `assets/twin/` 整个复制进去，`cd` 进去跑 `npm start` 之前什么都不用装。骨架代码不用改，个性化的只有 `config.json` 和 `persona.md`，下面一步步填。
 
-先把机器上的东西写进 `config.json`（格式照 `config.example.json`）：`bins` 里 `lark-cli`、`multica`、`claude` 都用 `which` 查到的绝对路径，Multica 起 agent 时 PATH 不一定带着它们；`multica.workspaceId` 照 `references/multica-setup.md` 第 3 节。
+先把机器上的东西写进 `config.json`（格式照 `config.example.json`）：`bins` 里 `lark-cli`、`multica` 用 `which` 查到的绝对路径，Multica 起 agent 时 PATH 不一定带着它们；`agent` 照 `references/agents.md` 填，填完跑 `node lib/brain.mjs ping` 确认能用；`multica.workspaceId` 照 `references/multica-setup.md` 第 3 节。
 
 ### 3. 建工作台和测试群
 
@@ -57,7 +58,7 @@ description: 从零做一个自己的飞书数字分身：本机常驻程序注�
 
 ### 5. 建分身 agent
 
-在 `my-twin/` 里跑 `node setup-agent.mjs`。它在他的 Multica 工作区建一个「<他的名字>的分身」agent，跑在这台电脑的 Claude Code 上，说明照 `prompts/agent.md` 填好（读 `persona.md`、写草稿、等点头、只用 `tool.mjs` 发），`agentId` 写回 config。告诉他去 Multica 里能看到这个新同事。
+在 `my-twin/` 里跑 `node setup-agent.mjs`。它在他的 Multica 工作区建一个「<他的名字>的分身」agent，跑在这台电脑上他用的这个 AI Agent 里，说明照 `prompts/agent.md` 填好（读 `persona.md`、写草稿、等点头、只用 `tool.mjs` 发），`agentId` 写回 config。告诉他去 Multica 里能看到这个新同事。
 
 ### 6. 自检
 
@@ -97,7 +98,7 @@ description: 从零做一个自己的飞书数字分身：本机常驻程序注�
 | `lib/outbox.mjs` | 唯一的代发出口：查放权、查点头、发、写代发记录 |
 | `lib/multica.mjs` | Multica CLI 封装：开单、评论、改状态 |
 | `lib/feishu.mjs` | lark-cli 封装，全部 `--as user` |
-| `lib/brain.mjs` | `claude -p` 封装，不给工具，只做判断 |
+| `lib/brain.mjs` | 用 `config.json` 的 `agent.ask` 问本机 AI Agent，只做判断 |
 | `lib/store.mjs` | `data/` 下的记性：看过的消息、每张任务单 |
 | `prompts/` | 判断规则和分身 agent 的说明 |
 | `selfcheck.mjs` | 自检 |

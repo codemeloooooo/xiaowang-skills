@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 在 Multica 里建（或更新）你的分身 agent：跑在本机 Claude Code 上，说明照 prompts/agent.md 填好。
+// 在 Multica 里建（或更新）你的分身 agent：跑在本机你用的那个 AI Agent 上（config.json 的 agent.provider），说明照 prompts/agent.md 填好。
 // 建完把 agentId 和本机 node 的路径写回 config.json。改了 prompts/agent.md 再跑一次就更新。
 import { readFileSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
@@ -20,15 +20,18 @@ let runtimeId = config.multica.runtimeId;
 if (!runtimeId) {
   const out = await multica(["runtime", "list"], ctx);
   const list = Array.isArray(out) ? out : out.runtimes || [];
-  const claude = list.filter((r) => r.provider === "claude" && r.status === "online");
-  const here = claude.find((r) => String(r.name).includes(hostname().split(".")[0])) || claude[0];
+  const provider = config.agent?.provider;
+  const online = list.filter((r) => r.status === "online");
+  const mine = online.filter((r) => r.provider === provider);
+  const here = mine.find((r) => String(r.name).includes(hostname().split(".")[0])) || mine[0];
   if (!here) {
-    console.error("Multica 里没找到在线的 Claude Code runtime：确认 Multica 的 daemon 在跑（multica daemon start），本机 claude 能用。");
+    const seen = [...new Set(online.map((r) => r.provider))].join("、") || "没有";
+    console.error(`Multica 里没找到在线的「${provider}」runtime（在线的有：${seen}）。确认 Multica 的 daemon 在跑（multica daemon start），config.json 的 agent.provider 跟 multica runtime list 里的 provider 写得一样。`);
     process.exit(1);
   }
   runtimeId = here.id;
   config.multica.runtimeId = runtimeId;
-  console.log(`用这台电脑上的 Claude Code：${here.name}`);
+  console.log(`用这台电脑上的 ${config.agent?.name || provider}：${here.name}`);
 }
 
 const name = `${config.owner.name}的分身`;

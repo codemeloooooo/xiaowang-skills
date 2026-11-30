@@ -25,7 +25,7 @@ export function log(line) {
 export async function createTwin() {
   const config = JSON.parse(readFileSync(join(ROOT, "config.json"), "utf8"));
   if (config.bins?.larkCli) process.env.TWIN_LARK_CLI = config.bins.larkCli;
-  if (config.bins?.claude) process.env.TWIN_CLAUDE_CLI = config.bins.claude;
+  if (config.agent?.ask) process.env.TWIN_ASK = JSON.stringify(config.agent.ask);
   const me = await whoAmI();
   const ctx = { config, me, state: new State(DATA), tasks: new Tasks(DATA), promptsDir: join(ROOT, "prompts"), log };
   return { ctx, round: () => round(ctx) };

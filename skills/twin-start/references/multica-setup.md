@@ -1,8 +1,8 @@
-# Multica：装上、登录、让本机 Claude Code 接单
+# Multica：装上、登录、让本机的 AI Agent 接单
 
-分身靠 Multica 管任务：每条跟用户有关的消息开一张任务单，派给他的「分身」agent，agent 跑在他本机的 Claude Code 上。用户在 Multica 看板上能看到每件事走到哪一步、agent 每一轮做了什么，也能在任务单评论里点头。
+分身靠 Multica 管任务：每条跟用户有关的消息开一张任务单，派给他的「分身」agent，agent 跑在他本机正在用的那个 AI Agent 上（Claude Code、Codex 这些，就是装了这个 skill 的那个）。用户在 Multica 看板上能看到每件事走到哪一步、agent 每一轮做了什么，也能在任务单评论里点头。
 
-Multica 自己不带模型，它驱动用户已经装好、登录好的 Claude Code。先确认 `claude -p` 能用，再装 Multica。
+Multica 自己不带模型，它驱动用户已经装好、登录好的 AI Agent。先照 `references/agents.md` 确认这个 Agent 能一次性问答，再装 Multica。
 
 ## 1. 装 CLI
 
@@ -32,7 +32,7 @@ multica setup
 
 - `multica auth status` 显示了他的账号。
 - `multica daemon status` 是在跑。
-- `multica runtime list --output json` 里有一条 `provider` 是 `claude`、`status` 是 `online` 的，就是这台电脑上的 Claude Code。没有就 `multica daemon restart`，还没有说明 daemon 找不到 `claude`，让他在同一个终端里确认 `claude --version` 能跑。
+- `multica runtime list --output json` 里有一条 `status` 是 `online`、`provider` 对得上他这个 Agent 的（Claude Code 是 `claude`，Codex 是 `codex`），就是这台电脑上的它，`provider` 记进 config 的 `agent.provider`。没有就 `multica daemon restart`，还没有说明 daemon 找不到这个 Agent 的命令，让他在同一个终端里确认它的 `--version` 能跑。
 
 ## 3. 记进 config.json
 
