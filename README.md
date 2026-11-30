@@ -81,11 +81,11 @@ skills/cinematic-ppt/
 
 **需要**：Node 22 以上，一个装得上 skill 的 AI Agent（Claude Code、Codex 等，判断消息和起草回复都用它），飞书账号，Multica 账号（免费注册）。lark-cli（飞书官方命令行）和 Multica CLI 没装的话 skill 会带你装，建飞书应用、扫码授权、登录 Multica 也会一步步带着做。
 
-**用法**：在一个空文件夹里打开你的 AI Agent，把 skill 的链接丢给它，说一句：
+**用法**：在一个空文件夹里打开你的 AI Agent，说：
 
-> https://github.com/codemeloooooo/xiaowang-skills/tree/main/skills/twin-start 帮我做个数字分身
+> 用 twin-start 帮我做一个数字分身
 
-不用先装，它会自己把 skill 拿下来。已经装过的直接说「用 twin-start 帮我做一个数字分身」。
+还没装的，把 `skills/twin-start` 这个目录的链接一起丢给它，它会自己拿下来。
 
 它会查环境、在你的飞书里建工作台和测试群，然后只问你工作上的事：做什么工作，要它注意哪几个群，群里哪些话算跟你有关，每个群放多少权，平时怎么说话（它会先翻你最近的消息自己总结）。接着在 Multica 建好你的分身 agent，最后跑自检：机器人在测试群里 @你，开出任务单，分身写好草稿同步到工作台，替你回「行」，消息发出去，记进代发记录，五项全过才算做成。
 
