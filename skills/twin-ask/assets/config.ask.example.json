@@ -1,0 +1,19 @@
+{
+  "ask": {
+    "askableChats": [
+      {
+        "chatId": "oc_你的客服对接群chatId",
+        "name": "客服对接群"
+      },
+      {
+        "chatId": "oc_你的测试群chatId",
+        "name": "分身测试群"
+      }
+    ],
+    "askOwnerFirst": [
+      "对外报价",
+      "改活动时间",
+      "删东西"
+    ]
+  }
+}

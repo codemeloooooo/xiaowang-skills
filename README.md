@@ -6,6 +6,10 @@ AI说书人小旺开源的 skills，照 Anthropic 官方的 [Agent Skills 规范
 |---|---|
 | [cinematic-ppt](skills/cinematic-ppt) | 把演讲主题做成电影感的全屏 3D 演示 |
 | [twin-start](skills/twin-start) | 从零做一个飞书数字分身：替你起草回复，你说「行」才用你的号发 |
+| [twin-context](skills/twin-context) | 分身回复前自己翻聊天记录和文档，查到的出处列给你核对 |
+| [twin-merge](skills/twin-merge) | 同一件事的几条消息并进一张任务单，旁白不叫醒分身 |
+| [twin-ask](skills/twin-ask) | 缺关键信息时分身自己去群里问同事，回了接着干 |
+| [twin-report](skills/twin-report) | 分身替你写周报、年终总结和述职 PPT，缺的数自己去问 |
 
 ## 安装
 
@@ -15,6 +19,7 @@ AI说书人小旺开源的 skills，照 Anthropic 官方的 [Agent Skills 规范
 /plugin marketplace add codemeloooooo/xiaowang-skills
 /plugin install cinematic-ppt@xiaowang-skills
 /plugin install twin-start@xiaowang-skills
+/plugin install twin-report@xiaowang-skills
 ```
 
 方式二，任何 AI Agent 都行：把需要的 skill 目录复制到它读 skill 的地方，比如 Claude Code 是 `~/.claude/skills/`，Codex 是 `~/.codex/skills/`，别的 Agent 看它的文档，很多也认 `~/.agents/skills/`：
@@ -112,6 +117,36 @@ skills/twin-start/
 
 ---
 
+## twin-context、twin-merge、twin-ask
+
+数字分身教程第 3 到 5 期配套的 skill，都接着 twin-start 做出来的 `my-twin/` 项目往上加，按顺序装：
+
+- **twin-context**：分身回复之前，自己去翻这条消息前后的聊天记录，这个群没有就去你别的群聊和私聊里搜，问到日期、进度、规则就去搜飞书文档。查到的每一处列在草稿下面给你核对；你点头以后、发出去之前，它再看一眼群里是不是已经有人答了。
+- **twin-merge**：同一个人连着发几条，或者隔了半天补一句，分身认出是同一件事，并进还开着的那张任务单；纯旁白只记进单里，不叫醒分身重跑。
+- **twin-ask**：干到一半发现缺关键信息，群又开着提问权限，分身自己去群里问同事，把提问绑回原任务单。同事一回，它认回原单接着干。
+
+用法都一样：在 `my-twin/` 所在的文件夹打开你的 AI Agent，说「用 twin-context 给我的分身加上实时获取上下文」，其余两个换成对应的名字。每个装完都会跑一遍自检。
+
+---
+
+## twin-report
+
+让分身替你写总结。在飞书工作台跟它说一句「帮我写一份今年的年终总结，PPT 也要」，它自己去翻你的日程日历、任务、所有工作群聊和文档，挑出今年做成的几件事，每件配一个数，每个数都写着出自哪份文档、哪个群里谁说的。
+
+翻完发现少了后台才有的数，比如成交额，它从聊天记录里认出谁手里有，自己去群里问他，同时在工作台告诉你在等谁。对方一回，它把数填进去再交，写明是谁给的。真没人可问才标「待补」，不编数字。
+
+要述职的，再出一份演示 PPT：一页一件事，字很少，镜头在页和页之间飞过去，浏览器打开就能放。周报、月报也能用。
+
+**需要**：装过 twin-context 和 twin-ask 的 `my-twin/` 项目。PPT 是一个网页，用浏览器打开就能放。
+
+**用法**：在 `my-twin/` 所在的文件夹打开你的 AI Agent，说：
+
+> 用 twin-report 让我的分身能写年终总结
+
+PPT 里的字体是得意黑（Smiley Sans），按 SIL Open Font License 1.1 随项目分发。
+
+---
+
 ## English
 
 Open-source skills by 小旺 (AI说书人小旺), written to Anthropic's [Agent Skills specification](https://agentskills.io/specification), so they work in Claude Code, Codex and other agents that load skills.
@@ -119,6 +154,10 @@ Open-source skills by 小旺 (AI说书人小旺), written to Anthropic's [Agent 
 - **cinematic-ppt** — turns a talk topic and its material into a cinematic, full-screen three.js presentation: one beat per keypress, physical metaphors instead of charts, object-based transitions, speaker notes, 60 fps at 2× pixels. You give the topic and your reactions; the skill handles the storyboard, scene-by-scene building with screenshot self-review, and real-GPU performance tuning. Requires Node 22+ and Google Chrome.
 
 - **twin-start** — builds your own Feishu (Lark) digital twin from scratch, episode 2 of the 小旺 digital-twin tutorial. A small Node process on your machine watches the chats you pick, drafts replies to messages that concern you (DMs, @mentions, replies to you, threads you joined, plus group messages matching rules you give), opens a Multica issue for each one and assigns it to a twin agent running on your local AI agent (Claude Code, Codex, ...); the agent drafts the reply in the issue and mirrors it to a private "workbench" group, and sends it as you only after you reply "行" in either place. Every message sent on your behalf is logged. Uses the official lark-cli, Multica and whichever AI agent you installed the skill into. Requires Node 22+, an agent that supports skills, a Feishu account and a Multica account.
+
+- **twin-context, twin-merge, twin-ask** — episodes 3 to 5, each adds to the twin-start project: the twin reads the surrounding chat history and Feishu docs before drafting and lists its sources; several messages about the same thing merge into one Multica issue; when a key fact is missing the twin asks a colleague in the group and resumes when they reply.
+
+- **twin-report** — ask the twin in your workbench for a weekly report or year-end review: it reads your calendar, tasks, group chats and docs, writes a Feishu doc where every figure cites its source, asks the colleague who owns any missing figure before delivering, and can build a full-screen review deck.
 
 Install: `/plugin marketplace add codemeloooooo/xiaowang-skills`, then `/plugin install <skill>@xiaowang-skills`; or, in any agent, copy a folder from `skills/` into its skills directory (`~/.claude/skills/`, `~/.codex/skills/`, `~/.agents/skills/`, ...).
 

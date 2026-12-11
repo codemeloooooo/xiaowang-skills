@@ -27,6 +27,50 @@
       ],
       "category": "productivity",
       "version": "0.1.0"
+    },
+    {
+      "name": "twin-context",
+      "description": "给数字分身加上实时获取上下文：回复前自己翻聊天记录和飞书文档，查到的出处列在草稿下面，发之前再看一眼是不是有人已经答了。",
+      "source": "./",
+      "strict": false,
+      "skills": [
+        "./skills/twin-context"
+      ],
+      "category": "productivity",
+      "version": "0.1.0"
+    },
+    {
+      "name": "twin-merge",
+      "description": "给数字分身加上任务驱动与合并：同一件事的几条消息并进一张任务单，纯旁白只记一笔不叫醒分身重跑。",
+      "source": "./",
+      "strict": false,
+      "skills": [
+        "./skills/twin-merge"
+      ],
+      "category": "productivity",
+      "version": "0.1.0"
+    },
+    {
+      "name": "twin-ask",
+      "description": "给数字分身加上主动发问：缺关键信息时自己去群里问同事，同事回了认回原单接着干。",
+      "source": "./",
+      "strict": false,
+      "skills": [
+        "./skills/twin-ask"
+      ],
+      "category": "productivity",
+      "version": "0.1.0"
+    },
+    {
+      "name": "twin-report",
+      "description": "让数字分身替你写总结：翻日程、任务、群聊和文档写成带出处的飞书文档，缺的数自己去问同事，述职的再出一份演示 PPT。",
+      "source": "./",
+      "strict": false,
+      "skills": [
+        "./skills/twin-report"
+      ],
+      "category": "productivity",
+      "version": "0.1.0"
     }
   ]
 }

@@ -1,0 +1,7 @@
+{
+  "merge": {
+    "burstChats": ["客服对接群"],
+    "quietPhrases": ["收到", "好的", "辛苦了", "我先看下别的"],
+    "sameSpeakerGapSeconds": 120
+  }
+}

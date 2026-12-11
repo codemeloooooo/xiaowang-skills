@@ -1,0 +1,401 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>__TITLE__</title>
+<style>
+@font-face { font-family: "Smiley"; src: url("smiley.woff2") format("woff2"); }
+:root { --paper:#F4EFE5; --paper2:#E8E0D0; --ink:#14233C; --ink2:#5B6475; --coral:#F26B3A; --c1:#FBD9C9; --c2:#F7A27F; --red:#D93A2B; }
+* { box-sizing:border-box; margin:0; padding:0; }
+html, body { width:100%; height:100%; background:#1d1b18; overflow:hidden; }
+body { font-family:"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif; color:var(--ink); }
+#stage { position:absolute; left:50%; top:50%; width:1920px; height:1080px; }
+#cam { position:absolute; inset:0; overflow:hidden; perspective:1600px; background:radial-gradient(circle, rgba(20,35,60,.09) 1.6px, transparent 2px) 0 0/34px 34px, radial-gradient(ellipse at 50% 40%, #DDD2BF, #BFAF94); }
+#world { position:absolute; left:960px; top:540px; transform-style:preserve-3d; }
+.slide { position:absolute; left:-960px; top:-540px; width:1920px; height:1080px; padding:110px 140px; overflow:hidden; backface-visibility:hidden; box-shadow:0 50px 140px rgba(40,25,10,.35); transition:filter .6s;
+  background:radial-gradient(ellipse at 20% 10%, #FBF8F2 0%, transparent 55%), radial-gradient(ellipse at 95% 105%, #E6DDCB 0%, transparent 45%), var(--paper); }
+.slide.coral { background:radial-gradient(ellipse at 15% 0%, #F7845A 0%, transparent 60%), radial-gradient(ellipse at 100% 100%, #E25A2B 0%, transparent 55%), var(--coral); color:#fff; }
+.slide:not(.cur) { filter:brightness(.93) saturate(.9); }
+.h { font-family:"Smiley",sans-serif; letter-spacing:.01em; }
+em { font-style:normal; color:var(--coral); }
+.coral em { color:var(--ink); }
+.tag { display:inline-flex; align-items:center; gap:12px; font-size:30px; color:var(--ink2); }
+.tag b { width:14px; height:14px; border-radius:50%; background:var(--coral); }
+.coral .tag { color:rgba(255,255,255,.85); } .coral .tag b { background:#fff; }
+.pg { position:absolute; right:70px; bottom:50px; font-size:24px; color:var(--ink2); z-index:5; }
+.coral .pg { color:rgba(255,255,255,.75); }
+.in { opacity:0; transform:translateY(40px); transition:opacity .6s cubic-bezier(.2,.7,.2,1), transform .6s cubic-bezier(.2,.7,.2,1); }
+.in.on { opacity:1; transform:none; }
+.fly { opacity:0; transform:translate(var(--fx,300px), var(--fy,-200px)) rotate(var(--fr,12deg)) scale(.9); transition:opacity .5s, transform .8s cubic-bezier(.2,.8,.2,1.05); }
+.fly.on { opacity:1; transform:rotate(var(--rr,0deg)); }
+.ico { width:1em; height:1em; flex:none; }
+h2.h { font-size:84px; margin-top:22px; line-height:1.15; }
+
+/* 封面：四处的来源顺着线汇进分身（借 video-shotcraft 多路汇聚），分身亮一下，标题再出来 */
+.cover .conv { position:absolute; left:0; top:0; width:1920px; height:1080px; overflow:visible; }
+.cover .conv path { fill:none; stroke:var(--ink); stroke-width:3; stroke-linecap:round; opacity:.4; }
+.src { position:absolute; width:112px; height:112px; }
+.src .dot { width:112px; height:112px; border-radius:50%; background:#fff; color:var(--ink); font-size:50px; display:flex; align-items:center; justify-content:center; box-shadow:0 14px 34px rgba(20,35,60,.16); transform:scale(0); transition:transform .5s cubic-bezier(.3,1.6,.5,1) var(--d); }
+.p1 .src .dot { transform:scale(1); }
+.src .cap { position:absolute; right:140px; top:50%; transform:translateY(-50%); text-align:right; white-space:nowrap; opacity:0; transition:opacity .4s var(--d); }
+.src .cap b { display:block; font-family:"Smiley"; font-size:66px; line-height:1; } .src .cap span { font-size:28px; color:var(--ink2); }
+.p1 .src .cap { opacity:1; } .p2 .src .cap { opacity:0; transition-delay:0s; } .fin .src { visibility:hidden; }
+.orb { position:absolute; left:920px; top:460px; width:160px; height:160px; border-radius:50%; background:var(--coral); color:#fff; font-size:78px; display:flex; align-items:center; justify-content:center; box-shadow:0 24px 60px rgba(242,107,58,.45); transform:scale(0); transition:transform 1s cubic-bezier(.6,0,.15,1); }
+.p1 .orb { transform:scale(1); }
+.orb.hit { animation:hit .45s cubic-bezier(.3,1.5,.5,1); } @keyframes hit { 45% { scale:1.12; } }
+.fin .orb { transform:translate(700px,-90px) scale(1.8); }
+.cover .res { position:absolute; left:1400px; top:700px; width:440px; display:grid; grid-template-columns:1fr 1fr; gap:18px 30px; opacity:0; transform:translateY(30px); transition:opacity .5s .6s, transform .6s cubic-bezier(.2,.7,.2,1) .6s; }
+.fin .res { opacity:1; transform:none; }
+.res div { display:flex; align-items:baseline; gap:10px; font-size:26px; color:var(--ink2); } .res b { font-family:"Smiley"; font-size:56px; color:var(--ink); }
+.cover .ttl { opacity:0; transform:translateX(-80px); transition:opacity .6s .15s, transform .8s cubic-bezier(.2,.8,.2,1) .15s; }
+.fin .ttl { opacity:1; transform:none; }
+.cover h1 { font-size:168px; line-height:1.1; margin-top:190px; max-width:1150px; }
+.cover .who { margin-top:60px; font-size:40px; color:var(--ink2); }
+.cover .note { position:absolute; left:140px; bottom:110px; font-size:28px; color:var(--ink2); display:flex; align-items:center; gap:14px; }
+.cover .note .ico { color:var(--coral); font-size:34px; }
+.panel { position:absolute; right:0; top:0; bottom:0; width:640px; background:var(--coral); color:#fff; padding:120px 90px; display:flex; flex-direction:column; justify-content:center; gap:10px;
+  clip-path:inset(0 0 0 100%); transition:clip-path 1s cubic-bezier(.7,0,.2,1); }
+.panel.on { clip-path:inset(0 0 0 0); }
+.panel .row { display:flex; align-items:baseline; gap:10px; padding:26px 0; border-bottom:2px solid rgba(255,255,255,.22); }
+.panel .row:last-child { border:none; }
+.panel .n { font-family:"Smiley"; font-size:132px; line-height:.95; min-width:220px; }
+.panel .l { font-size:34px; opacity:.9; display:flex; align-items:center; gap:12px; white-space:nowrap; }
+.panel .l .ico { font-size:36px; }
+
+/* 一年的热力图 */
+.heat .grid { position:absolute; left:160px; top:470px; display:grid; grid-template-rows:repeat(7, 26px); grid-auto-flow:column; grid-auto-columns:26px; gap:5px; }
+.heat .d { width:26px; height:26px; border-radius:7px; background:var(--paper2); transform:scale(0); transition:transform .35s cubic-bezier(.3,1.6,.5,1); }
+.heat.scan .d { transform:scale(1); transition-delay:var(--dl); }
+.heat .sl { position:absolute; left:150px; top:330px; width:3px; height:390px; background:var(--ink); opacity:0; }
+.heat .sl::before { content:""; position:absolute; right:3px; top:0; bottom:0; width:140px; background:linear-gradient(90deg, transparent, rgba(20,35,60,.08)); }
+.heat.scan .sl { opacity:1; transform:translateX(1670px); transition:transform 2.6s linear, opacity .2s; }
+.heat.scanned .sl { opacity:0; transition:opacity .4s; transform:translateX(1670px); }
+.heat .pin, .heat .pt { opacity:0; transition:opacity .2s; }
+.heat.scan .pin, .heat.scan .pt { opacity:1; transition-delay:var(--dl); }
+.heat .pt .fr { position:absolute; inset:-40px; opacity:0; transition:inset .5s cubic-bezier(.3,1.7,.5,1), opacity .15s; transition-delay:var(--dl);
+  background:linear-gradient(var(--ink),var(--ink)) left top/18px 3px, linear-gradient(var(--ink),var(--ink)) left top/3px 18px, linear-gradient(var(--ink),var(--ink)) right top/18px 3px, linear-gradient(var(--ink),var(--ink)) right top/3px 18px,
+  linear-gradient(var(--ink),var(--ink)) left bottom/18px 3px, linear-gradient(var(--ink),var(--ink)) left bottom/3px 18px, linear-gradient(var(--ink),var(--ink)) right bottom/18px 3px, linear-gradient(var(--ink),var(--ink)) right bottom/3px 18px; background-repeat:no-repeat; }
+.heat.scan .pt .fr { inset:-8px -12px; opacity:1; }
+.heat .bracket, .heat .bnote, .heat .sum { opacity:0; transform:translateY(16px); transition:opacity .5s, transform .5s; }
+.heat.scanned .bracket, .heat.scanned .bnote, .heat.scanned .sum { opacity:1; transform:none; }
+.heat.scanned .bnote { transition-delay:.15s; } .heat.scanned .sum { transition-delay:.3s; }
+.heat .d.x { visibility:hidden; }
+.heat .grid.on .d, .heat.grid.on .d { transform:scale(1); }
+.heat .l1 { background:#F5A07C; } .heat .l2 { background:var(--coral); } .heat .l3 { background:#B83D14; }
+.heat .mo { position:absolute; top:430px; font-size:24px; color:var(--ink2); }
+.heat .mo.hot { color:var(--coral); font-weight:700; }
+.heat .bracket { position:absolute; top:700px; height:18px; border:4px solid var(--coral); border-top:none; border-radius:0 0 10px 10px; }
+.heat .bnote { position:absolute; top:735px; font-size:30px; color:var(--ink); max-width:980px; line-height:1.5; }
+.heat .bnote b { font-family:"Smiley"; color:var(--coral); font-size:44px; margin-right:12px; }
+.heat .pin { position:absolute; width:2px; background:rgba(20,35,60,.35); }
+.heat .pt { position:absolute; font-size:26px; font-weight:600; white-space:nowrap; transform:translateX(-50%); color:var(--ink); }
+.heat .pt::before { content:""; display:inline-block; width:10px; height:10px; border-radius:50%; background:var(--coral); margin-right:8px; vertical-align:middle; }
+.heat .legend { position:absolute; right:150px; bottom:126px; font-size:28px; color:var(--ink2); display:flex; align-items:center; gap:10px; }
+.heat .legend i { width:24px; height:24px; border-radius:6px; display:inline-block; }
+.heat .sum { position:absolute; left:160px; bottom:120px; font-size:34px; color:var(--ink2); }
+.heat .sum b { font-family:"Smiley"; font-size:64px; color:var(--ink); margin:0 8px; }
+
+/* 成果：左边字，右边让数字长成看得见的东西 */
+.win .left { position:absolute; left:140px; top:110px; width:820px; bottom:110px; }
+.win .v { font-family:"Smiley"; font-size:220px; line-height:1; color:var(--coral); margin-top:110px; white-space:nowrap; }
+.win .u { font-size:36px; color:var(--ink2); margin-top:16px; }
+.win h3 { font-family:"Smiley"; font-size:62px; line-height:1.25; margin-top:50px; }
+.win p { font-size:30px; line-height:1.6; color:var(--ink2); margin-top:18px; }
+.win .chips { display:flex; flex-wrap:wrap; gap:12px; margin-top:44px; }
+.chip { display:inline-flex; align-items:center; gap:12px; background:#fff; border-radius:999px; padding:12px 24px; font-size:24px; box-shadow:0 8px 20px rgba(20,35,60,.10); border:2px solid rgba(20,35,60,.05); color:var(--ink); }
+.chip .ico { font-size:28px; color:var(--coral); } .chip s { text-decoration:none; color:var(--ink2); }
+.win .viz { position:absolute; right:120px; top:150px; width:800px; height:780px; display:flex; align-items:center; justify-content:center; }
+.win.coral .v { color:#fff; font-size:300px; margin-top:120px; }
+.win.coral .u, .win.coral p { color:rgba(255,255,255,.9); }
+.win.coral .chip { background:rgba(255,255,255,.16); color:#fff; border-color:rgba(255,255,255,.25); box-shadow:none; }
+.win.coral .chip .ico, .win.coral .chip s { color:#fff; }
+.win.coral .viz .ring { position:absolute; width:300px; height:300px; border-radius:50%; border:4px solid rgba(255,255,255,.5); animation:ripple 3.6s cubic-bezier(.2,.6,.3,1) infinite; animation-delay:var(--d); opacity:0; }
+@keyframes ripple { 0% { transform:scale(.4); opacity:0; } 15% { opacity:.9; } 100% { transform:scale(3); opacity:0; } }
+.still .win.coral .viz .ring { animation:none; opacity:calc(.7 - var(--i) * .15); transform:scale(calc(.8 + var(--i) * .7)); }
+canvas.dots { width:760px; height:760px; }
+.vizcap { position:absolute; bottom:-6px; left:0; right:0; text-align:center; font-size:26px; color:var(--ink2); }
+.bars { display:flex; align-items:flex-end; gap:90px; height:720px; padding-top:170px; position:relative; }
+.bar { width:210px; display:flex; flex-direction:column; align-items:center; justify-content:flex-end; height:100%; }
+.bar .col { width:100%; border-radius:22px 22px 8px 8px; background:var(--paper2); height:calc(var(--h) * 3.7px); flex-shrink:0; transform-origin:bottom; transform:scaleY(0); transition:transform 1.1s cubic-bezier(.2,.8,.2,1); }
+.bar.me .col { background:var(--coral); box-shadow:0 20px 40px rgba(242,107,58,.35); }
+.viz.on .bar .col { transform:scaleY(1); }
+.bar .bv { font-family:"Smiley"; font-size:64px; margin-bottom:16px; }
+.bar.me .bv { color:var(--coral); }
+.bar .bl { font-size:30px; color:var(--ink2); margin-top:20px; }
+.times { position:absolute; left:50%; top:0; font-family:"Smiley"; font-size:84px; line-height:1; color:#fff; background:var(--coral); padding:10px 30px; border-radius:24px; white-space:nowrap; box-shadow:0 16px 36px rgba(242,107,58,.35); transform:translateX(-50%) rotate(-6deg) scale(0); transition:transform .4s cubic-bezier(.3,1.7,.5,1) 1s; }
+.viz.on .times { transform:translateX(-50%) rotate(-6deg) scale(1); }
+.stack { position:relative; width:560px; height:640px; }
+.sheet { position:absolute; left:0; top:0; width:520px; height:600px; background:#fff; border-radius:22px; box-shadow:0 20px 44px rgba(20,35,60,.14); padding:46px 44px; }
+.sheet .st { font-family:"Smiley"; font-size:44px; } .sheet .ln { height:18px; border-radius:9px; background:var(--paper2); margin-top:28px; }
+.sheet .ln:nth-child(odd) { width:78%; } .sheet .x { position:absolute; right:40px; top:44px; font-family:"Smiley"; font-size:44px; color:var(--ink2); opacity:.5; }
+.sheet .ok { position:absolute; right:34px; bottom:44px; font-family:"Smiley"; font-size:56px; color:var(--coral); border:6px solid var(--coral); border-radius:16px; padding:4px 22px; transform:rotate(-10deg); }
+.cals { display:grid; grid-template-columns:repeat(3, 200px); gap:34px; }
+.cal { background:#fff; border-radius:22px; overflow:hidden; box-shadow:0 14px 30px rgba(20,35,60,.12); text-align:center; }
+.cal .top { background:var(--coral); color:#fff; font-size:28px; padding:12px 0; } .cal .day { font-family:"Smiley"; font-size:88px; padding:16px 0 22px; }
+
+/* 岔子 */
+.slips .row { display:flex; gap:56px; margin-top:70px; }
+.slip { flex:1; background:#fff; border-radius:32px; overflow:hidden; box-shadow:0 18px 40px rgba(20,35,60,.10); }
+.slip .bad { background:#FBE4DE; padding:44px 52px 40px; position:relative; }
+.slip .bad .k { font-size:26px; color:var(--red); font-weight:700; letter-spacing:.1em; }
+.slip h4 { font-family:"Smiley"; font-size:54px; margin-top:12px; }
+.slip .what { font-size:30px; line-height:1.6; margin-top:16px; color:var(--ink2); }
+.slip .good { padding:40px 52px 50px; }
+.slip .good .k { font-size:26px; color:var(--coral); font-weight:700; letter-spacing:.1em; }
+.slip .fix { font-size:32px; line-height:1.6; margin-top:12px; }
+
+/* 没做完 */
+.todo .list { margin-top:64px; display:flex; flex-direction:column; gap:28px; }
+.item { background:#fff; border-radius:28px; padding:38px 56px; display:flex; align-items:center; gap:40px; box-shadow:0 14px 32px rgba(20,35,60,.08); position:relative; }
+.item .box { width:56px; height:56px; border:5px solid var(--ink); border-radius:14px; flex:none; }
+.item h4 { font-family:"Smiley"; font-size:46px; } .item p { font-size:30px; color:var(--ink2); margin-top:10px; line-height:1.5; }
+.item.miss p b { color:var(--red); }
+.stamp { position:absolute; right:70px; top:50%; font-family:"Smiley"; font-size:66px; color:var(--red); border:7px solid var(--red); border-radius:18px; padding:4px 30px; transform:translateY(-50%) rotate(-12deg) scale(2.4); opacity:0; transition:transform .35s cubic-bezier(.3,1.6,.5,1), opacity .2s; }
+.stamp.on { opacity:.92; transform:translateY(-50%) rotate(-12deg) scale(1); }
+
+/* 这一年的我：整页珊瑚橙，三张白卡，每个数都画出来 */
+.me .grid3 { display:flex; gap:44px; margin-top:70px; }
+.stat { flex:1; background:#fff; color:var(--ink); border-radius:36px; padding:46px 46px 50px; box-shadow:0 26px 50px rgba(120,40,10,.25); height:580px; position:relative; overflow:hidden; }
+.stat:nth-child(1) { --rr:-2deg; } .stat:nth-child(2) { --rr:1.5deg; } .stat:nth-child(3) { --rr:-1deg; }
+.stat .big { font-family:"Smiley"; font-size:150px; line-height:1; color:var(--coral); }
+.stat .big small { font-size:54px; color:var(--ink); margin-left:10px; }
+.stat .k { font-family:"Smiley"; font-size:44px; margin-top:16px; }
+.stat p { font-size:26px; line-height:1.55; color:var(--ink2); margin-top:12px; }
+.stat .pic { position:absolute; left:46px; right:46px; bottom:46px; height:230px; }
+.bub { position:absolute; background:var(--ink); color:#fff; font-size:26px; padding:8px 20px; border-radius:18px 18px 18px 4px; opacity:0; transform:translateY(-60px); transition:opacity .3s, transform .5s cubic-bezier(.3,1.5,.5,1); }
+.pic.on .bub { opacity:1; transform:none; }
+.wk { display:grid; grid-template-columns:repeat(13, 1fr); gap:7px; position:absolute; left:0; right:0; bottom:0; }
+.wk i { aspect-ratio:1; border-radius:6px; background:var(--paper2); transition:background .2s; }
+.pic.on .wk i.f { background:var(--coral); }
+.yr { position:absolute; left:0; right:0; bottom:40px; height:64px; }
+.yr .base { position:absolute; left:0; right:0; top:28px; height:8px; border-radius:4px; background:var(--paper2); }
+.yr .late { position:absolute; top:22px; height:20px; border-radius:10px; background:var(--coral); transform-origin:left; transform:scaleX(0); transition:transform 1.4s cubic-bezier(.4,0,.2,1); }
+.pic.on .yr .late { transform:scaleX(1); }
+.yr .lab { position:absolute; top:58px; font-size:22px; color:var(--ink2); transform:translateX(-50%); white-space:nowrap; }
+.yr .flag { position:absolute; top:-30px; font-size:22px; color:var(--red); font-weight:700; transform:translateX(-50%); white-space:nowrap; }
+
+/* 结尾 */
+.end h1 { font-size:150px; margin-top:260px; position:relative; z-index:1; }
+.end p { font-size:42px; margin-top:44px; line-height:1.6; position:relative; z-index:1; opacity:.92; }
+.end .wm { position:absolute; right:40px; bottom:-90px; font-family:"Smiley"; font-size:620px; line-height:1; color:rgba(255,255,255,.18); }
+.end .by { position:absolute; left:140px; bottom:110px; font-size:28px; display:flex; align-items:center; gap:14px; opacity:.85; }
+
+#bar { position:absolute; left:0; bottom:0; height:8px; background:var(--ink); transition:width .5s; z-index:6; }
+.still *, .still *::before, .still *::after { transition:none !important; }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<script id="data" type="application/json">__DATA__</script>
+<script>
+const D = JSON.parse(document.getElementById("data").textContent);
+const ICON = {
+  聊天: '<svg class="ico" viewBox="0 0 24 24" fill="currentColor"><path d="M4 4h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-5 4v-4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z"/></svg>',
+  文档: '<svg class="ico" viewBox="0 0 24 24" fill="currentColor"><path d="M6 2h8l6 6v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z"/></svg>',
+  日程: '<svg class="ico" viewBox="0 0 24 24" fill="currentColor"><path d="M7 2h2v2h6V2h2v2h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2zM5 9v11h14V9z"/></svg>',
+  任务: '<svg class="ico" viewBox="0 0 24 24" fill="currentColor"><path d="M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zm2 9.5l3.2 3.2L17 9l-1.4-1.4-5.4 5.3-1.8-1.8z"/></svg>',
+  分身: '<svg class="ico" viewBox="0 0 24 24" fill="currentColor"><circle cx="9" cy="7" r="4"/><circle cx="17" cy="9" r="3" opacity=".55"/><path d="M1 21c0-4.4 3.6-7 8-7s8 2.6 8 7z"/><path d="M15 14.5c4 0 8 2 8 6.5h-4.5c0-2.6-1.2-4.8-3.5-6.5z" opacity=".55"/></svg>',
+};
+const ic = (k) => ICON[k] || ICON.文档;
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const hl = (s) => esc(s).replace(/【(.+?)】/g, "<em>$1</em>").replace(/\n/g, "<br>");
+const tag = (t) => `<div class="tag in"><b></b>${esc(t)}</div>`;
+const chips = (from = []) => from.map((f, i) => `<span class="chip fly" style="--fx:${-200 - i * 60}px;--fy:${160 + i * 40}px;--fr:${-10 + i * 6}deg">${ic(f.kind)}<s>${esc(f.kind)}</s>${esc(f.text)}</span>`).join("");
+const num = (s) => parseFloat(String(s).replace(/[^\d.]/g, "")) || 0;
+const slides = [];
+
+// 1 封面：四处来源（日程、任务、聊天、文档）顺着线汇进分身，再出标题
+{
+  const src = (D.sources || []).slice(0, 4), ys = src.map((_, i) => 540 + (i - (src.length - 1) / 2) * 170);
+  slides.push(`<section class="slide cover">
+  ${tag(D.range || "")}
+  <svg class="conv" viewBox="0 0 1920 1080">${ys.map((y) => `<path d="M 380,${y} L 560,${y} C 770,${y} 800,540 1000,540"/>`).join("")}</svg>
+  ${src.map((x, i) => `<div class="src" style="left:324px;top:${ys[i] - 56}px;--d:${i * 0.12}s"><div class="dot">${ic(x.kind)}</div><div class="cap"><b data-count="${esc(x.count)}">${esc(x.count)}</b><span>${esc(x.label)}</span></div></div>`).join("")}
+  <div class="orb">${ICON.分身}</div>
+  <div class="ttl"><h1 class="h">${hl(D.title)}</h1><div class="who">${esc(D.name)} · ${esc(D.role || "")}</div></div>
+  <div class="res">${src.map((x) => `<div><b>${esc(x.count)}</b>${esc(x.label)}</div>`).join("")}</div>
+</section>`);
+}
+
+// 2 一年的热力图：每个格子是一天，颜色是那天有几个日程
+if (D.days?.length || D.timeline?.length) {
+  const year = Number((D.range || "").match(/20\d\d/)?.[0]) || new Date().getFullYear();
+  const cnt = {}; (D.days || []).forEach((d) => { cnt[d] = (cnt[d] || 0) + 1; });
+  const jan1 = new Date(year, 0, 1), off = (jan1.getDay() + 6) % 7, x0 = 160, cw = 31, SCAN = 2600;
+  const cells = []; for (let i = 0; i < off; i++) cells.push(`<div class="d x"></div>`);
+  const colOf = (dt) => Math.floor((off + Math.round((dt - jan1) / 864e5)) / 7);
+  for (let dt = new Date(jan1); dt.getFullYear() === year; dt.setDate(dt.getDate() + 1)) {
+    const key = dt.toLocaleDateString("sv-SE"), n = cnt[key] || 0, c = colOf(dt);
+    cells.push(`<div class="d ${n ? "l" + Math.min(3, n) : ""}" style="--dl:${Math.round(((c + 1) / 53) * SCAN)}ms"></div>`);
+  }
+  const months = Array.from({ length: 12 }, (_, m) => { const c = colOf(new Date(year, m, 1)); return { m: m + 1, x: x0 + c * cw }; });
+  const busy = D.busiest || {};
+  const bm = Number(busy.month), b0 = bm ? colOf(new Date(year, bm - 1, 1)) : 0, b1 = bm ? colOf(new Date(year, bm, 0)) : 0;
+  // 扫描线越过这一列那一刻才框住它：先扫到再框，相邻两个框至少隔 130 毫秒
+  let last = -1e9;
+  const pins = (D.pins || []).slice().sort((a, b) => a.date.localeCompare(b.date)).map((p, i) => { const dt = new Date(p.date + "T00:00:00"), c = colOf(dt), x = x0 + c * cw + 13, up = i % 2 === 0, y = up ? 330 : 375, ft = Math.max(Math.round(((c + 1) / 53) * SCAN) + 60, last + 130); last = ft; return `<div class="pin" style="--dl:${ft}ms;left:${x}px;top:${y + 34}px;height:${470 - y - 40}px"></div><div class="pt" style="--dl:${ft}ms;left:${x}px;top:${y}px"><i class="fr"></i>${esc(p.text)}</div>`; }).join("");
+  slides.push(`<section class="slide heat">
+    ${tag("这一年")}
+    <h2 class="h in">${hl(D.timelineTitle || "一年里的每一天")}</h2>
+    <div class="legend in">少 <i style="background:var(--paper2)"></i><i style="background:#F5A07C"></i><i style="background:var(--coral)"></i><i style="background:#B83D14"></i> 多</div>
+    ${months.map((m) => `<div class="mo in ${m.m === bm ? "hot" : ""}" style="left:${m.x}px">${m.m}月</div>`).join("")}
+    <div class="grid">${cells.join("")}</div>
+    ${pins}
+    <div class="sl"></div>
+    ${bm ? `<div class="bracket" style="left:${x0 + b0 * cw}px;width:${(b1 - b0 + 1) * cw - 5}px"></div><div class="bnote" style="left:${Math.min(x0 + b0 * cw, 1920 - 140 - 980)}px"><b>最忙 ${bm} 月</b>${esc(busy.text || "")}</div>` : ""}
+    <div class="sum">一年 <b data-count="${(D.days || []).length}">${(D.days || []).length}</b> 个日程，每个格子是一天</div>
+  </section>`);
+}
+
+// 3 成果
+function viz(w) {
+  const v = w.viz || {};
+  if (v.type === "dots") { const per = v.per || 1; return `<canvas class="dots" width="1520" height="1520" data-n="${Math.round(num(v.n || w.number) / per)}" data-total="${Math.round(num(v.total || v.n || w.number) / per)}"></canvas><div class="vizcap">${esc(v.caption || "")}</div>`; }
+  if (v.type === "compare") { const max = Math.max(...v.items.map((x) => num(x.value))); return `<div class="bars">${v.items.map((x, i) => `<div class="bar ${i === v.items.length - 1 ? "me" : ""}"><div class="bv">${esc(x.value)}</div><div class="col" style="--h:${(num(x.value) / max) * 100}"></div><div class="bl">${esc(x.label)}</div></div>`).join("")}${v.badge ? `<div class="times">${esc(v.badge)}</div>` : ""}</div>`; }
+  if (v.type === "stack") return `<div class="stack">${v.items.map((x, i) => { const last = i === v.items.length - 1; return `<div class="sheet fly" style="left:${i * 26}px;top:${i * 22}px;--rr:${(i - v.items.length + 1) * 3}deg;--fx:${300 + i * 60}px;--fy:-260px"><div class="st">${esc(x)}</div><div class="ln"></div><div class="ln"></div><div class="ln"></div><div class="ln"></div><div class="ln"></div>${last ? `<div class="ok">${esc(v.stamp || "定稿")}</div>` : `<div class="x">✕</div>`}</div>`; }).join("")}</div>`;
+  if (v.type === "dates") return `<div class="cals">${v.items.map((x, i) => { const [m, d] = String(x).split(/[/.月-]/); return `<div class="cal fly" style="--fx:${200 + i * 40}px;--fy:${-200 - i * 20}px;--fr:${i % 2 ? 12 : -12}deg;--rr:${[-3, 2, -1, 3, -2, 1][i % 6]}deg"><div class="top">${esc(m)} 月</div><div class="day">${esc(d)}</div></div>`; }).join("")}</div>`;
+  return [0, 1, 2, 3].map((i) => `<div class="ring" style="--d:${i * 0.9}s;--i:${i}"></div>`).join("");
+}
+(D.wins || []).forEach((w, i) => {
+  const big = !w.viz || w.viz.type === "big";
+  slides.push(`<section class="slide win ${big ? "coral" : ""}">
+    <div class="left">
+      ${tag(`做成的第 ${i + 1} 件`)}
+      <div class="v h in" data-count="${esc(w.number)}">${esc(w.number)}</div>
+      <div class="u in">${esc(w.unit || "")}</div>
+      <h3 class="in">${hl(w.title)}</h3>
+      ${big ? "" : `<div class="chips">${chips((w.from || []).slice(0, 2))}</div>`}
+    </div>
+    <div class="viz in">${viz(w)}</div>
+    ${big ? `<div class="chips" style="position:absolute;right:140px;bottom:120px;display:flex;flex-direction:column;align-items:flex-end;gap:14px">${chips((w.from || []).slice(0, 2))}</div>` : ""}
+  </section>`);
+});
+
+// 4 岔子
+if (D.slips?.length) slides.push(`<section class="slide slips">
+  ${tag("出过的岔子")}
+  <h2 class="h in">${hl(D.slipsTitle || "踩过的坑，照实说")}</h2>
+  <div class="row">${D.slips.map((s, i) => `<div class="slip fly" style="--fx:${i ? 300 : -300}px;--fy:200px;--fr:${i ? 8 : -8}deg;--rr:${i ? 1 : -1}deg"><div class="bad"><div class="k">出了什么事</div><h4>${esc(s.title)}</h4><div class="what">${esc(s.what)}</div></div><div class="good"><div class="k">怎么补的</div><div class="fix">${esc(s.fix)}</div></div></div>`).join("")}</div>
+</section>`);
+
+// 5 没做完
+if (D.todo?.length) slides.push(`<section class="slide todo">
+  ${tag("还在手上")}
+  <h2 class="h in">${hl(D.todoTitle || "没做完的，也摆出来")}</h2>
+  <div class="list">${D.todo.map((t) => `<div class="item in ${t.missing ? "miss" : ""}"><div class="box"></div><div><h4>${esc(t.title)}</h4><p>${t.missing ? `<b>待补：</b>` : ""}${esc(t.line)}</p></div>${t.missing ? `<div class="stamp">待补</div>` : ""}</div>`).join("")}</div>
+</section>`);
+
+// 6 这一年的我
+function mepic(m) {
+  const v = m.viz || {};
+  if (v.type === "bubbles") return Array.from({ length: Math.min(12, num(m.number)) }, (_, i) => `<span class="bub" style="left:${(i % 3) * 112 + (Math.floor(i / 3) % 2) * 40}px;top:${Math.floor(i / 3) * 56}px;transform-origin:left bottom;rotate:${[-4, 2, -2, 3][i % 4]}deg;transition-delay:${i * 110}ms">${esc(v.text || "收到")}</span>`).join("");
+  if (v.type === "weeks") { const n = num(m.number), t = v.total || 52; return `<div class="wk">${Array.from({ length: t }, (_, i) => `<i class="${i < n ? "f" : ""}" style="transition-delay:${i * 22}ms"></i>`).join("")}</div>`; }
+  if (v.type === "days") { const y = new Date(v.from).getFullYear(), a = new Date(v.from), b = new Date(v.to), y0 = new Date(y, 0, 1), y1 = new Date(y, 11, 31), p = (d) => ((d - y0) / (y1 - y0)) * 100; return `<div class="yr"><div class="base"></div><div class="late" style="left:${p(a)}%;width:${p(b) - p(a)}%"></div><div class="flag" style="left:${p(a)}%">${esc(v.fromLabel || "到期")}</div><div class="lab" style="left:${p(a)}%">${a.getMonth() + 1}/${a.getDate()}</div><div class="lab" style="left:${p(b)}%">${b.getMonth() + 1}/${b.getDate()}</div></div>`; }
+  return "";
+}
+if (D.me?.length) slides.push(`<section class="slide me coral">
+  ${tag("这一年的我")}
+  <h2 class="h in">${hl(D.meTitle || "数出来的我")}</h2>
+  <div class="grid3">${D.me.map((m, i) => `<div class="stat fly" style="--fx:${(i - 1) * 260}px;--fy:360px;--fr:${(i - 1) * 9}deg"><div class="big"><span data-count="${esc(m.number)}">${esc(m.number)}</span><small>${esc(m.unit || "")}</small></div><div class="k">${esc(m.title)}</div><div class="pic in">${mepic(m)}</div></div>`).join("")}</div>
+</section>`);
+
+// 7 结尾
+slides.push(`<section class="slide end coral">
+  ${D.nextYear ? `<div class="wm in">${esc(D.nextYear)}</div>` : ""}
+  <h1 class="h in">${hl(D.endTitle || "谢谢")}</h1>
+  <p class="in">${esc(D.endLine || "")}</p>
+  <div class="by in">${ICON.分身} ${esc(D.madeBy || "")}</div>
+</section>`);
+
+const stage = document.getElementById("stage");
+stage.innerHTML = `<div id="cam"><div id="world">${slides.join("")}</div></div><div id="bar"></div>`;
+const world = document.getElementById("world");
+const S = [...stage.querySelectorAll(".slide")];
+S.forEach((s, i) => s.insertAdjacentHTML("beforeend", `<div class="pg">${i + 1} / ${S.length}</div>`));
+// 每页在空间里有自己的位置（前后错落、左右偏转），翻页就是镜头飞过去（借 video-shotcraft 窗间飞行）：
+//   镜头走每页姿态的逆变换，落定时正对这一页、1:1 不糊；飞到半路拉远，瞥见前后几页；到站才开始演这一页的动画，飞的时候不演
+const POSE = S.map((_, i) => ({ x: i * 2300, y: [0, -140, 90, -70, 150][i % 5], z: [0, -360, 140, -240, 260][i % 5], ry: [0, -16, 12, -20, 14][i % 5] }));
+S.forEach((s, i) => { const p = POSE[i]; s.style.transform = `translate3d(${p.x}px,${p.y}px,${p.z}px) rotateY(${p.ry}deg)`; });
+// 封面标题超过两行就一点点缩字，兜住分身写长了的情况
+function fitTitle() { const h = stage.querySelector(".cover h1"); if (!h) return; let fs = 168; h.style.fontSize = fs + "px"; while (h.scrollHeight > fs * 1.1 * 2 + 8 && fs > 96) { fs -= 6; h.style.fontSize = fs + "px"; } }
+fitTitle(); document.fonts.ready.then(fitTitle);
+function fit() { const k = Math.min(innerWidth / 1920, innerHeight / 1080); stage.style.transformOrigin = "center"; stage.style.transform = `translate(-50%,-50%) scale(${k})`; }
+addEventListener("resize", fit); fit();
+
+function countUp(el) {
+  const m = String(el.dataset.count).match(/^(\D*)([\d.,]+)(.*)$/); if (!m || STILL) return;
+  const target = parseFloat(m[2].replace(/,/g, "")), dec = (m[2].split(".")[1] || "").length, t0 = performance.now(), dur = 1100;
+  const step = (t) => { const p = Math.min(1, (t - t0) / dur), e = 1 - Math.pow(1 - p, 3); el.textContent = m[1] + (target * e).toFixed(dec) + m[3]; if (p < 1) requestAnimationFrame(step); };
+  requestAnimationFrame(step);
+}
+// 一万个点一个个亮起来：按 total 排成方阵，前 n 个是珊瑚橙
+function drawDots(cv) {
+  const n = Math.round(cv.dataset.n), total = Math.max(n, Math.round(cv.dataset.total)), side = Math.ceil(Math.sqrt(total)), W = cv.width, g = W / side, r = g * 0.36, ctx = cv.getContext("2d");
+  const paint = (k) => { ctx.clearRect(0, 0, W, W); for (let i = 0; i < side * side && i < total; i++) { ctx.fillStyle = i < k ? "#F26B3A" : "#E8E0D0"; ctx.beginPath(); ctx.arc((i % side) * g + g / 2, Math.floor(i / side) * g + g / 2, r, 0, 7); ctx.fill(); } };
+  if (STILL) return paint(n);
+  const t0 = performance.now(), dur = 2200; const step = (t) => { const p = Math.min(1, (t - t0) / dur); paint(Math.round(n * (1 - Math.pow(1 - p, 2)))); if (p < 1) requestAnimationFrame(step); }; requestAnimationFrame(step);
+}
+
+let cur = -1, timers = [], STILL = false, token = 0, cam = { ...POSE[0], pull: 0 }, flight = null, landT = 0;
+const inOut = (u) => (u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2);
+const later = (ms, fn) => timers.push(setTimeout(fn, ms));
+function tween(ms, fn) { const tk = token, t0 = performance.now(); const st = (t) => { if (tk !== token) return; const u = Math.min(1, (t - t0) / ms); fn(u); if (u < 1) requestAnimationFrame(st); }; requestAnimationFrame(st); }
+function setCam(c) { world.style.transform = `translateZ(${-c.pull}px) rotateY(${-c.ry}deg) translate3d(${-c.x}px,${-c.y}px,${-c.z}px)`; }
+function tick() {
+  const t = performance.now();   // 用 performance.now，不用 rAF 给的时间戳：两者在录屏的虚拟时钟下对不齐，飞行会一下跳完
+  if (flight) {
+    const u = Math.min(1, (t - flight.t0) / flight.ms), e = inOut(u), a = flight.a, b = flight.b, L = (k) => a[k] + (b[k] - a[k]) * e;
+    cam = { x: L("x"), y: L("y"), z: L("z"), ry: L("ry"), pull: a.pull * (1 - e) + Math.sin(Math.PI * Math.pow(u, 0.85)) * 1400 };
+    if (u >= 1) { const f = flight; flight = null; landT = t; f.done(); }
+  } else if (!STILL && cur >= 0) cam.pull = -46 * (1 - Math.pow(1 - Math.min(1, (t - landT) / 9000), 2));   // 停着的时候极慢推近 3%
+  setCam(cam); requestAnimationFrame(tick);
+}
+const fire = (e) => { e.classList.add("on"); (e.matches("[data-count]") ? [e] : [...e.querySelectorAll("[data-count]")]).forEach(countUp); e.querySelectorAll("canvas.dots").forEach(drawDots); };
+function reset(sl) {
+  sl.querySelectorAll(".on").forEach((e) => { if (!e.matches(".tag, h2.h")) e.classList.remove("on"); });   // 标题留着，飞过去的路上看得出是哪一页
+  sl.classList.remove("p1", "p2", "fin", "scan", "scanned");
+  sl.querySelectorAll(".src").forEach((n) => (n.style.transform = ""));
+  sl.querySelectorAll(".conv path").forEach((p) => { const L = p.getTotalLength(); p.style.transition = "none"; p.style.strokeDasharray = L; p.style.strokeDashoffset = L; });
+}
+function playCover(sl) {
+  const nodes = [...sl.querySelectorAll(".src")], paths = [...sl.querySelectorAll(".conv path")], orb = sl.querySelector(".orb");
+  if (STILL) { sl.classList.add("p1", "p2", "fin"); return; }
+  later(150, () => { sl.classList.add("p1"); nodes.forEach((n) => n.querySelectorAll("[data-count]").forEach(countUp)); paths.forEach((p, i) => { p.style.transition = `stroke-dashoffset .6s cubic-bezier(.3,.7,.4,1) ${0.45 + i * 0.12}s`; p.style.strokeDashoffset = 0; }); });
+  // 来源沿自己的线走进分身：前 3/4 路慢慢变小，最后 1/4 一下吸没
+  later(1700, () => { sl.classList.add("p2"); tween(1300, (u) => { const k = inOut(u), sz = k < 0.75 ? 1 - 0.66 * (k / 0.75) : 0.34 * (1 - (k - 0.75) / 0.25); nodes.forEach((n, i) => { const p = paths[i], L = p.getTotalLength(), pt = p.getPointAtLength(k * L); n.style.transform = `translate(${pt.x - 380}px,${pt.y - (parseFloat(n.style.top) + 56)}px) scale(${Math.max(0, sz)})`; }); }); });
+  later(2850, () => { orb.classList.remove("hit"); void orb.offsetWidth; orb.classList.add("hit"); });
+  later(3000, () => paths.forEach((p) => { p.style.transition = "stroke-dashoffset .4s cubic-bezier(.3,.7,.4,1)"; p.style.strokeDashoffset = -p.getTotalLength(); }));
+  later(3350, () => sl.classList.add("fin"));
+}
+function play(n) {
+  const sl = S[n];
+  if (sl.classList.contains("cover")) playCover(sl);
+  const els = [...sl.querySelectorAll(".in, .fly, .stamp")];
+  if (STILL) { els.forEach(fire); if (sl.classList.contains("heat")) sl.classList.add("scan", "scanned"); return; }
+  els.forEach((e, i) => later(150 + i * (e.classList.contains("stamp") ? 300 : 95), () => fire(e)));
+  if (sl.classList.contains("heat")) { const t0 = 150 + els.length * 95 + 150; later(t0, () => sl.classList.add("scan")); later(t0 + 2750, () => { sl.classList.add("scanned"); sl.querySelectorAll(".sum [data-count]").forEach(countUp); }); }
+}
+function go(n) {
+  n = Math.max(0, Math.min(S.length - 1, n)); if (n === cur) return;
+  timers.forEach(clearTimeout); timers = []; token++;
+  const first = cur < 0;
+  reset(S[n]);
+  S.forEach((s, i) => s.classList.toggle("cur", i === n)); cur = n;
+  document.getElementById("bar").style.width = `${((n + 1) / S.length) * 100}%`;
+  history.replaceState(null, "", `#${n + 1}`);
+  if (STILL || first) { flight = null; cam = { ...POSE[n], pull: 0 }; landT = performance.now(); play(n); return; }
+  flight = { a: { ...cam }, b: { ...POSE[n], pull: 0 }, t0: performance.now(), ms: 1100, done: () => play(n) };
+}
+addEventListener("keydown", (e) => { if (["ArrowRight", "ArrowDown", " ", "PageDown", "Enter"].includes(e.key)) go(cur + 1); if (["ArrowLeft", "ArrowUp", "PageUp"].includes(e.key)) go(cur - 1); });
+addEventListener("click", (e) => go(e.clientX < innerWidth / 3 ? cur - 1 : cur + 1));
+const q = new URLSearchParams(location.search);
+STILL = q.has("still");
+// 先把每页都摆成演完的样子，镜头拉远时看得到前后几页的内容；到哪页再把那页清掉重演
+document.body.classList.add("still"); { const keep = STILL; STILL = true; S.forEach((sl, i) => { reset(sl); cur = i; play(i); }); STILL = keep; cur = -1; } void stage.offsetWidth;
+if (!STILL) document.body.classList.remove("still");
+requestAnimationFrame(tick);
+go((parseInt(location.hash.slice(1)) || parseInt(q.get("slide")) || 1) - 1);
+if (q.get("auto")) setInterval(() => go(cur + 1 < S.length ? cur + 1 : 0), Number(q.get("auto")) * 1000);
+</script>
+</body>
+</html>

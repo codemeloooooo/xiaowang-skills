@@ -1,0 +1,13 @@
+{
+  "context": {
+    "docs": [
+      { "name": "运营知识库", "url": "https://xxx.feishu.cn/wiki/xxxx" },
+      { "name": "双十二活动排期" }
+    ],
+    "deny": {
+      "chats": ["老板沟通群", "王总"],
+      "docs": ["薪资表"]
+    },
+    "searchChats": []
+  }
+}
